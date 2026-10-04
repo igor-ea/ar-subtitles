@@ -140,6 +140,25 @@ if a window passes 80%.
 `claude-haiku-4-5`. Cheaper and quicker per phrase; the right choice once
 the account has credit.
 
+**`off`**, or `npm start -- --no-translate`, skips translation entirely and
+puts the recognised speech on the panel as spoken. The only delay left is
+recognition settling a phrase, which is the way to judge how the rest of the
+pipeline actually behaves.
+
+### Why translation is a separate step
+
+Deepgram transcribes but does not translate; its multilingual mode
+recognises several languages in one stream and writes each down as spoken.
+So a second round trip is unavoidable with this stack, and it costs a second
+or more per phrase.
+
+The way out is a service that does both in one stream. Azure speech
+translation returns interim *translated* results as someone is still
+speaking, so there is no second hop at all, and its Live Interpreter mode
+identifies the spoken language without being told and handles switching
+mid-session — which is the Italian-and-English case exactly. List price is
+around $2.50 an hour against roughly a cent an hour for Deepgram plus Haiku.
+
 ## Panel protocol
 
 Newline-framed UTF-8 over serial, 115200 8N1. Readable enough to drive from

@@ -1,7 +1,12 @@
 import { config } from "./config.mjs";
 import { openMic, peakLevel } from "./mic.mjs";
 import { SpeechToText } from "./stt.mjs";
-import { createTranslator, describeTranslator, checkTranslator } from "./translator.mjs";
+import {
+  createTranslator,
+  describeTranslator,
+  checkTranslator,
+  translatorBadge,
+} from "./translator.mjs";
 import { Glasses, NullGlasses } from "./glasses.mjs";
 import { Screen } from "./preview.mjs";
 
@@ -10,6 +15,9 @@ import { Screen } from "./preview.mjs";
 const HISTORY_CHARS = 240;
 
 const args = parseArgs(process.argv.slice(2));
+
+// Honour --no-translate before anything reads the backend.
+if (args.noTranslate) config.translate.backend = "off";
 
 if (args.help) {
   usage();
@@ -86,8 +94,7 @@ function pushHud() {
 }
 
 function hudLabel() {
-  const t = config.translate;
-  return t.backend === "claude-code" ? t.claudeCodeModel : "api";
+  return translatorBadge();
 }
 
 pushHud();
@@ -282,6 +289,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--no-serial") out.noSerial = true;
+    else if (a === "--no-translate") out.noTranslate = true;
     else if (a === "--help" || a === "-h") out.help = true;
     else if (a === "--font") out.font = Number.parseInt(argv[++i], 10);
     else if (a === "--port") out.port = argv[++i];
@@ -296,6 +304,7 @@ function usage() {
 
   npm start                     microphone → Deepgram → Claude → glasses
   npm start -- --no-serial      no board attached, terminal preview only
+  npm start -- --no-translate   skip translation, show the speech as spoken
   npm start -- --font 0         panel font index (0..4, see config.h)
   npm start -- --port /dev/ttyUSB0
   npm start -- --device plughw:1,0    ALSA capture device (arecord -L)

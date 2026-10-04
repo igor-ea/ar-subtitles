@@ -3,6 +3,24 @@ import { Translator } from "./translate.mjs";
 import { ClaudeCodeTranslator } from "./translate-claude-code.mjs";
 
 /**
+ * No translation at all: recognised speech goes to the panel as spoken.
+ *
+ * Translation costs a second or more per phrase, which hides how the rest of
+ * the pipeline actually behaves. With this backend the only delay left is
+ * speech recognition settling a phrase, so the display can be judged on its
+ * own.
+ */
+class PassthroughTranslator {
+  constructor() {
+    this.usage = { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  }
+
+  async translate(text) {
+    return { text, stale: false, skipped: true };
+  }
+}
+
+/**
  * Picks a translation backend.
  *
  * `api` goes straight to the Anthropic API and is both cheaper and faster
@@ -11,6 +29,8 @@ import { ClaudeCodeTranslator } from "./translate-claude-code.mjs";
  * key, at the cost of a second or so of extra latency per phrase.
  */
 export function createTranslator() {
+  if (isOff()) return new PassthroughTranslator();
+
   if (config.translate.backend === "claude-code") {
     return new ClaudeCodeTranslator({
       model: config.translate.claudeCodeModel,
@@ -29,16 +49,31 @@ export function createTranslator() {
   });
 }
 
+/** True when translation is switched off entirely. */
+export function isOff() {
+  const b = config.translate.backend;
+  return b === "off" || b === "none" || b === "";
+}
+
 /** Short label for the status line. */
 export function describeTranslator() {
   const t = config.translate;
+  if (isOff()) return "off — transcription only";
   return t.backend === "claude-code"
     ? `claude code / ${t.claudeCodeModel} (effort ${t.claudeCodeEffort})`
     : t.model;
 }
 
+/** Two or three characters for the panel HUD. */
+export function translatorBadge() {
+  const t = config.translate;
+  if (isOff()) return "raw";
+  return t.backend === "claude-code" ? t.claudeCodeModel : "api";
+}
+
 /** What the backend still needs before it can run. */
 export function checkTranslator() {
+  if (isOff()) return null;
   if (config.translate.backend === "claude-code") return null;
   if (config.translate.apiKey || process.env.ANTHROPIC_AUTH_TOKEN) return null;
   return (

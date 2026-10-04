@@ -19,7 +19,8 @@ export const config = {
   },
   translate: {
     // "api" talks to the Anthropic API; "claude-code" drives the local CLI
-    // and bills against the Claude Code subscription instead of a key.
+    // and bills against the Claude Code subscription instead of a key;
+    // "off" skips translation and shows the recognised speech as spoken.
     backend: str("TRANSLATE_BACKEND", "claude-code"),
     claudeCodeModel: str("CLAUDE_CODE_MODEL", "opus"),
     claudeCodeEffort: str("CLAUDE_CODE_EFFORT", "low"),
