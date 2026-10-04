@@ -145,6 +145,19 @@ puts the recognised speech on the panel as spoken. The only delay left is
 recognition settling a phrase, which is the way to judge how the rest of the
 pipeline actually behaves.
 
+### Why the panel sometimes went quiet for ten seconds
+
+Deepgram closes a transcript segment on a pause. Talk without pausing and
+nothing is ever final: the first session log showed eleven and a half
+seconds with an empty panel, then 114 characters arriving at once.
+
+So when an utterance has run `STT_FORCE_FINAL_MS` without producing a final,
+the host sends Deepgram a `Finalize` control message, which makes the server
+close the segment and return what it has. Speech with ordinary pauses never
+reaches that timer — in practice finals arrive every two to five seconds on
+their own — but a long unbroken sentence no longer blocks the panel until it
+ends. `STT_FORCE_FINAL_MS=0` disables it.
+
 ### Why translation is a separate step
 
 Deepgram transcribes but does not translate; its multilingual mode

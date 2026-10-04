@@ -191,7 +191,12 @@ const stt = new SpeechToText({
   model: config.stt.model,
   language: config.stt.language,
   rate: config.audio.rate,
+  forceFinalMs: config.stt.forceFinalMs,
 });
+
+stt.on("forceFinal", () =>
+  log.event("force", "", `no final for ${config.stt.forceFinalMs}ms, asking Deepgram to close the segment`),
+);
 
 stt.on("open", () => {
   log.event("stt", "", "connected");
@@ -235,8 +240,8 @@ stt.on("interim", ({ text }) => {
 // than a translation takes, and showing them out of order reads as nonsense.
 let finalQueue = Promise.resolve();
 
-stt.on("final", ({ text, language }) => {
-  log.event("final", text, `lang=${language ?? "?"}`);
+stt.on("final", ({ text, language, forced }) => {
+  log.event("final", text, `lang=${language ?? "?"}${forced ? " forced" : ""}`);
   finalQueue = finalQueue.then(() => handleFinal(text, language));
 });
 

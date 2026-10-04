@@ -359,8 +359,12 @@ static void render() {
         (ringTotal != reportedLines || textLen() != reportedLen)) {
       reportedLines = ringTotal;
       reportedLen = textLen();
+      // Report only the rows that are actually readable. While scrolling an
+      // extra line is drawn, but it is on its way off the panel and listing
+      // it would overstate what the eye could see.
+      const uint16_t visibleNow = have > visible ? visible : have;
       Serial.print(F("shown"));
-      for (uint16_t k = 0; k < have; k++) {
+      for (uint16_t k = have - visibleNow; k < have; k++) {
         const uint16_t idx = (first + k) % MAX_LINES;
         loadSpan(lineStart[idx], lineStop[idx]);
         Serial.print(F(" | "));

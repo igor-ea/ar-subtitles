@@ -16,6 +16,10 @@ export const config = {
     apiKey: str("DEEPGRAM_API_KEY"),
     model: str("STT_MODEL", "nova-3"),
     language: str("STT_LANGUAGE", "multi"),
+    // Deepgram closes a segment on a pause, so continuous speech produces
+    // nothing until the speaker stops. Past this long mid-utterance, ask it
+    // to close the segment anyway. 0 disables.
+    forceFinalMs: num("STT_FORCE_FINAL_MS", 4000),
   },
   translate: {
     // "api" talks to the Anthropic API; "claude-code" drives the local CLI
