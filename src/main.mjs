@@ -1,7 +1,7 @@
-import { config, TARGET_CODE } from "./config.mjs";
+import { config } from "./config.mjs";
 import { openMic, peakLevel } from "./mic.mjs";
 import { SpeechToText } from "./stt.mjs";
-import { Translator, estimateCost } from "./translate.mjs";
+import { createTranslator, describeTranslator, checkTranslator } from "./translator.mjs";
 import { Glasses, NullGlasses } from "./glasses.mjs";
 import { Screen } from "./preview.mjs";
 
@@ -16,14 +16,15 @@ if (args.help) {
   process.exit(0);
 }
 
-const missing = [];
-if (!config.stt.apiKey) missing.push("DEEPGRAM_API_KEY");
-if (!config.translate.apiKey && !process.env.ANTHROPIC_AUTH_TOKEN) {
-  missing.push("ANTHROPIC_API_KEY");
+if (!config.stt.apiKey) {
+  console.error("DEEPGRAM_API_KEY is not set.");
+  console.error("Copy .env.example to .env and fill it in.");
+  process.exit(1);
 }
-if (missing.length) {
-  console.error(`Missing ${missing.join(" and ")}.`);
-  console.error("Copy .env.example to .env and fill in the keys.");
+
+const translatorProblem = checkTranslator();
+if (translatorProblem) {
+  console.error(translatorProblem);
   process.exit(1);
 }
 
@@ -85,13 +86,25 @@ const standbyTimer = setInterval(pushStandby, 30000);
 
 // --- Translation ----------------------------------------------------------
 
-const translator = new Translator({
-  apiKey: config.translate.apiKey || undefined,
-  model: config.translate.model,
-  target: config.translate.target,
-  targetCode: TARGET_CODE,
-  workspaceId: config.translate.workspaceId,
-});
+const translator = createTranslator();
+translator.on?.("stderr", (text) => screen.log(`claude: ${text}`));
+translator.on?.("rateLimit", ({ status, utilization }) =>
+  screen.log(
+    `claude usage: ${Math.round(utilization * 100)}% of the limit window (${status})`,
+  ),
+);
+
+// The CLI backend holds a child process; pay its startup now rather than on
+// the first phrase someone speaks.
+if (translator.start) {
+  try {
+    await translator.start();
+    screen.log(`translator ready: ${describeTranslator()}`);
+  } catch (err) {
+    screen.log(`translator failed to start: ${err.message}`);
+    process.exit(1);
+  }
+}
 
 let committed = "";
 let interimInFlight = false;
@@ -120,7 +133,7 @@ stt.on("open", () => {
   sttLive = true;
   pushStandby();
   screen.setStatus(
-    `listening · ${config.stt.model}/${config.stt.language} → ${config.translate.model}`,
+    `listening · ${config.stt.model}/${config.stt.language} → ${describeTranslator()}`,
   );
 });
 
@@ -231,18 +244,21 @@ async function shutdown() {
   clearInterval(standbyTimer);
   mic.stop();
   await stt.close();
+  await translator.close?.();
   glasses.clear();
   await glasses.flush();   // commands are queued; do not drop them on close
   glasses.close();
   screen.finish();
 
-  const { calls, inputTokens, outputTokens } = translator.usage;
+  const { calls, inputTokens, outputTokens, costUsd } = translator.usage;
   if (calls) {
-    const cost = estimateCost(translator.usage);
-    console.log(
+    let summary =
       `\n${calls} translation${calls === 1 ? "" : "s"} · ` +
-        `${inputTokens} in / ${outputTokens} out tokens · ~$${cost.toFixed(4)}`,
-    );
+      `${inputTokens} in / ${outputTokens} out tokens · ~$${costUsd.toFixed(4)}`;
+    if (translator.limits) {
+      summary += ` · subscription window ${Math.round(translator.limits.utilization * 100)}% used`;
+    }
+    console.log(summary);
   }
   process.exit(0);
 }

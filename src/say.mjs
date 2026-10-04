@@ -1,6 +1,6 @@
-import { config, TARGET_CODE } from "./config.mjs";
+import { config } from "./config.mjs";
 import { Glasses, NullGlasses } from "./glasses.mjs";
-import { Translator } from "./translate.mjs";
+import { createTranslator, describeTranslator, checkTranslator } from "./translator.mjs";
 import { Screen } from "./preview.mjs";
 
 // Bring-up tool: push text at the panel without involving the microphone or
@@ -73,17 +73,22 @@ glasses.clear();
 
 let translator = null;
 if (flags.has("--translate")) {
-  if (!config.translate.apiKey && !process.env.ANTHROPIC_AUTH_TOKEN) {
-    console.error("ANTHROPIC_API_KEY is not set — see .env.example");
+  const problem = checkTranslator();
+  if (problem) {
+    console.error(problem);
     process.exit(1);
   }
-  translator = new Translator({
-    apiKey: config.translate.apiKey || undefined,
-    model: config.translate.model,
-    target: config.translate.target,
-    targetCode: TARGET_CODE,
-    workspaceId: config.translate.workspaceId,
-  });
+  translator = createTranslator();
+  translator.on?.("stderr", (text) => screen.log(`claude: ${text}`));
+  if (translator.start) {
+    try {
+      await translator.start();
+      screen.log(`translator: ${describeTranslator()}`);
+    } catch (err) {
+      console.error(`translator failed to start: ${err.message}`);
+      process.exit(1);
+    }
+  }
 }
 
 let committed = "";
@@ -114,6 +119,7 @@ screen.render();
 screen.finish();
 await glasses.flush();
 glasses.close();
+await translator?.close?.();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));

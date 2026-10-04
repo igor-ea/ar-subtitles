@@ -39,12 +39,15 @@ transport for BLE later means reimplementing one class, not the pipeline.
 ```bash
 npm install
 cp .env.example .env
-$EDITOR .env          # DEEPGRAM_API_KEY and ANTHROPIC_API_KEY
+$EDITOR .env          # DEEPGRAM_API_KEY
 ```
 
-Keys come from [console.deepgram.com](https://console.deepgram.com) and
-[console.anthropic.com](https://console.anthropic.com). Deepgram's free tier
-covers roughly 45 minutes a month, which is enough to get this working.
+Speech recognition needs a Deepgram key from
+[console.deepgram.com](https://console.deepgram.com); the free tier covers
+roughly 45 minutes a month, which is enough to get this working.
+
+Translation needs no key by default — it drives the local Claude Code CLI.
+See the next section to switch it to the API.
 
 Try the display logic before touching any hardware or spending anything:
 
@@ -106,6 +109,36 @@ npm run say -- "Привет, мир"       push one phrase to the panel
 npm run say -- --translate "ciao"  test the Claude path alone, no microphone
 npm run ports                      list serial ports
 ```
+
+## Translation backends
+
+`TRANSLATE_BACKEND` chooses how Claude is reached.
+
+**`claude-code`** (default) drives the `claude` CLI already installed on this
+machine, billed against the Claude Code subscription. No API key, which is
+the point: it works when the API account has no credit. One long-lived
+`claude -p` process serves every phrase over the streaming JSON protocol,
+because spawning a process per phrase costs five to nine seconds against
+under two for a warm session. Note that the CLI emits nothing at all until
+it receives its first message, not even its init event, so the session is
+primed with a throwaway turn at startup.
+
+Measured warm latency per phrase, at `--effort low`:
+
+| `CLAUDE_CODE_MODEL` | Latency | Relative cost |
+|---|---|---|
+| `opus` (default) | ~1.5 s, steady | highest |
+| `haiku` | ~2.5 s | about a tenth of opus |
+| `sonnet` | 1.3–12 s, erratic | middle |
+
+Every turn resends Claude Code's own system prompt, so this costs far more
+per phrase than the plain API and eats into the subscription's usage
+windows. The host prints how much of the window is used on exit, and warns
+if a window passes 80%.
+
+**`api`** talks to the Anthropic API with `ANTHROPIC_API_KEY`, on
+`claude-haiku-4-5`. Cheaper and quicker per phrase; the right choice once
+the account has credit.
 
 ## Panel protocol
 
@@ -198,9 +231,13 @@ recognition accuracy. Turn it down in `alsamixer` (F4 for capture).
 show `3c`. Otherwise it is wiring, or a module strapped to 0x3D.
 
 **`the Anthropic account has no credit`** — add credit under Plans & Billing
-in the Console. Until then the pipeline still works: translation failures
-fall back to putting the recognised speech on the panel untranslated, so the
-glasses run as a live transcriber.
+in the Console, or leave `TRANSLATE_BACKEND=claude-code`, which needs no
+credit. Either way translation failures fall back to putting the recognised
+speech on the panel untranslated, so the glasses still run as a live
+transcriber.
+
+**`the claude CLI is not on PATH`** — `TRANSLATE_BACKEND=claude-code` shells
+out to Claude Code. Install it, or switch to `TRANSLATE_BACKEND=api`.
 
 **`this API key is organization-level`** — either set
 `ANTHROPIC_WORKSPACE_ID` in `.env`, or issue a workspace-scoped key.

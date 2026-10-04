@@ -1,6 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 
 const CONTEXT_PAIRS = 3;
+
+// Haiku 4.5 list pricing, USD per million tokens.
+const PRICE_IN = 1.0;
+const PRICE_OUT = 5.0;
+
 const MAX_TOKENS = 512; // subtitles are one phrase long; a cap keeps latency down
 
 const systemPrompt = (target) => `Ты — синхронный переводчик субтитров. Переводишь живую речь на ${target}.
@@ -27,7 +32,7 @@ export class Translator {
     this.history = []; // recent { source, translation } pairs, for continuity
     this.seq = 0;
     this.newest = 0;
-    this.usage = { calls: 0, inputTokens: 0, outputTokens: 0 };
+    this.usage = { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
   }
 
   /**
@@ -67,8 +72,11 @@ export class Translator {
     }
 
     this.usage.calls++;
-    this.usage.inputTokens += message.usage?.input_tokens ?? 0;
-    this.usage.outputTokens += message.usage?.output_tokens ?? 0;
+    const inTokens = message.usage?.input_tokens ?? 0;
+    const outTokens = message.usage?.output_tokens ?? 0;
+    this.usage.inputTokens += inTokens;
+    this.usage.outputTokens += outTokens;
+    this.usage.costUsd += (inTokens * PRICE_IN + outTokens * PRICE_OUT) / 1e6;
 
     if (message.stop_reason === "refusal") {
       const why = message.stop_details?.category ?? "unspecified";
@@ -141,10 +149,3 @@ function describe(err) {
   return err;
 }
 
-// Haiku 4.5 list pricing, USD per million tokens.
-const PRICE_IN = 1.0;
-const PRICE_OUT = 5.0;
-
-export function estimateCost({ inputTokens, outputTokens }) {
-  return (inputTokens * PRICE_IN + outputTokens * PRICE_OUT) / 1e6;
-}

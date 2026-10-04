@@ -18,6 +18,11 @@ export const config = {
     language: str("STT_LANGUAGE", "multi"),
   },
   translate: {
+    // "api" talks to the Anthropic API; "claude-code" drives the local CLI
+    // and bills against the Claude Code subscription instead of a key.
+    backend: str("TRANSLATE_BACKEND", "claude-code"),
+    claudeCodeModel: str("CLAUDE_CODE_MODEL", "opus"),
+    claudeCodeEffort: str("CLAUDE_CODE_EFFORT", "low"),
     apiKey: str("ANTHROPIC_API_KEY"),
     // Only needed for an organization-level key. A workspace-scoped key
     // carries the workspace itself and needs nothing here.
