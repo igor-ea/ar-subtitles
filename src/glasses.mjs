@@ -58,6 +58,55 @@ export function listPorts() {
 }
 
 /**
+ * Processes already holding this device open.
+ *
+ * Two writers on one port garble the panel: each one's clear wipes the
+ * other's text, which looks exactly like a display fault. Linux happily
+ * allows it, so check before opening.
+ */
+export function portHolders(device) {
+  const holders = [];
+  let pids;
+  try {
+    pids = fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));
+  } catch {
+    return holders; // not Linux, or /proc unavailable
+  }
+
+  for (const pid of pids) {
+    if (pid === String(process.pid)) continue;
+    let fds;
+    try {
+      fds = fs.readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue; // another user's process, or it exited
+    }
+    for (const fd of fds) {
+      let target;
+      try {
+        target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+      } catch {
+        continue;
+      }
+      if (target !== device) continue;
+      let cmd = "";
+      try {
+        cmd = fs
+          .readFileSync(`/proc/${pid}/cmdline`, "utf8")
+          .split("\0")
+          .filter(Boolean)
+          .join(" ");
+      } catch {
+        // cmdline is unreadable for kernel threads
+      }
+      holders.push({ pid: Number(pid), cmd: cmd || "unknown" });
+      break;
+    }
+  }
+  return holders;
+}
+
+/**
  * The OLED on the glasses, driven over USB serial.
  *
  * Mirrors the firmware's line protocol. Text is split on word boundaries so
@@ -94,6 +143,22 @@ export class Glasses extends EventEmitter {
         );
       }
       path = ports[0].path;
+    }
+
+    let device = path;
+    try {
+      device = fs.realpathSync(path);
+    } catch {
+      // already a real device node
+    }
+
+    const holders = portHolders(device);
+    if (holders.length) {
+      const who = holders.map((h) => `  pid ${h.pid}: ${h.cmd}`).join("\n");
+      throw new Error(
+        `${device} is already open elsewhere — stop that first, or the two ` +
+          `will fight over the panel:\n${who}`,
+      );
     }
 
     // Opening the tty resets most boards, so configure the line first and
@@ -153,7 +218,7 @@ export class Glasses extends EventEmitter {
               // a line, so a message is only trusted once it starts with
               // something the firmware actually says. Fragments would
               // otherwise poison the capacity probe and clutter the log.
-              if (/^(ready|ok |warn)/.test(line)) {
+              if (/^(ready|ok |warn|dbg )/.test(line)) {
                 this.#learnCapacity(line);
                 this.emit("line", line);
               } else {
@@ -289,6 +354,23 @@ export class Glasses extends EventEmitter {
     this.#enqueue(`s ${tailWords(clean, this.payloadLimit)}`);
   }
 
+  /**
+   * The standby HUD: a big clock, a short right-hand label, and a 0-3 bar
+   * for the speech-recognition link. This is what the panel shows whenever
+   * nobody is talking, so the host keeps it current.
+   */
+  hud({ clock = "", label = "", bars = 0 } = {}) {
+    const safe = (v) => sanitize(String(v)).replace(/\|/g, " ");
+    this.queue = this.queue.filter((line) => !line.startsWith("h "));
+    this.#enqueue(`h ${safe(clock)}|${safe(label)}|${Math.max(0, Math.min(3, bars))}`);
+  }
+
+  /** Hold a geometry test pattern, to judge the panel without any text. */
+  testPattern() { this.#enqueue("x"); }
+
+  /** Ask the firmware what layout it computes, for a panel that stays dark. */
+  diagnose() { this.#enqueue("d"); }
+
   clear() {
     // Pending text is about to be irrelevant.
     this.queue = this.queue.filter((line) => !/^[ti] /.test(line));
@@ -319,6 +401,9 @@ export class NullGlasses extends EventEmitter {
   waitForReady() { return Promise.resolve(true); }
   flush() { return Promise.resolve(); }
   standby() {}
+  hud() {}
+  testPattern() {}
+  diagnose() {}
   final() {}
   interim() {}
   clear() {}

@@ -65,24 +65,33 @@ glasses.setFont(font);
 glasses.setContrast(config.panel.contrast);
 glasses.clear();
 
-// --- Standby screen ------------------------------------------------------
-// A dark panel gives no sign of whether anything is running, so the idle
-// screen carries the clock. The firmware dims it and walks it around the
-// corners to spare the OLED.
+// --- Standby HUD ---------------------------------------------------------
+// A dark panel gives no sign of whether anything is running. Idle shows a
+// big clock, the translation model on the right, and a signal bar for the
+// speech-recognition link — the only status available once the thing is on
+// your face. The firmware dims it and drifts it to spare the OLED.
 
 let sttLive = false;
 
-function pushStandby() {
-  const time = new Date().toLocaleTimeString("ru-RU", {
+function pushHud() {
+  const clock = new Date().toLocaleTimeString("ru-RU", {
     hour: "2-digit",
     minute: "2-digit",
   });
-  // The marker is the only hint available once the panel is on your face.
-  glasses.standby(sttLive ? time : `${time} !`);
+  glasses.hud({
+    clock,
+    label: hudLabel(),
+    bars: sttLive ? 3 : 0,
+  });
 }
 
-pushStandby();
-const standbyTimer = setInterval(pushStandby, 30000);
+function hudLabel() {
+  const t = config.translate;
+  return t.backend === "claude-code" ? t.claudeCodeModel : "api";
+}
+
+pushHud();
+const standbyTimer = setInterval(pushHud, 20000);
 
 // --- Translation ----------------------------------------------------------
 
@@ -131,7 +140,7 @@ const stt = new SpeechToText({
 
 stt.on("open", () => {
   sttLive = true;
-  pushStandby();
+  pushHud();
   screen.setStatus(
     `listening · ${config.stt.model}/${config.stt.language} → ${describeTranslator()}`,
   );
@@ -139,7 +148,7 @@ stt.on("open", () => {
 
 stt.on("close", (code) => {
   sttLive = false;
-  pushStandby();
+  pushHud();
   screen.setStatus(`stt disconnected (${code}), retrying…`);
 });
 

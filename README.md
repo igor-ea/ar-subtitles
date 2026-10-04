@@ -152,7 +152,10 @@ a terminal by hand.
 | `c` | clear and blank |
 | `b <0-255>` | panel contrast |
 | `f <0-4>` | font index |
-| `s <text>` | standby line, shown while no subtitles are active |
+| `s <text>` | standby clock only |
+| `h <clock>\|<label>\|<bars>` | the whole standby HUD |
+| `x` | hold a geometry test pattern |
+| `d` | print the layout the renderer computes |
 | `p <0\|1>` | power save off / on |
 | `?` | print status back |
 
@@ -162,12 +165,19 @@ older lines climb out of the top, so the panel reads as a feed rather than
 redrawing in place. Twenty idle seconds later it drops to the standby
 screen, so stale subtitles do not sit in your eye line.
 
-Standby shows whatever the host last sent with `s`, which the pipeline keeps
-set to the clock, plus a `!` while speech recognition is disconnected. Since
-that is what the panel displays most of the time, the firmware draws it dim
-and moves it between the four corners every twenty seconds to spread OLED
-wear. If it reads too faint through the optics, raise `AR_IDLE_CONTRAST` in
+Standby is a small HUD: a big clock across the middle, the translation model
+on the right, and a three-step signal bar on the left for the speech
+recognition link. The pipeline refreshes it every twenty seconds. Since this
+is what the panel displays most of the time, the firmware draws it dim and
+drifts the whole group a couple of pixels on a timer to spread OLED wear. If
+it reads too faint through the optics, raise `AR_IDLE_CONTRAST` in
 `firmware/ar_subtitles/config.h`.
+
+`x` holds a test pattern — a frame at the panel's real edges, a block in
+each corner and a line of text — which judges wiring, geometry and contrast
+without involving any of the pipeline. `d` reports the metrics the renderer
+derives from the active font, for when the panel stays dark but the
+transcript is clearly present.
 
 The board also reports its serial receive buffer in the boot banner, and the
 host sizes commands to fit. This matters: an Uno buffers 64 bytes and a
@@ -220,6 +230,18 @@ Nano clone look identical from the host — check the silkscreen.
 **Single words flash in and out** — that is speech recognition revising its
 interim guesses. `SHOW_SOURCE_INTERIM=false` (the default) shows only
 finished phrases, which scroll up cleanly.
+
+**Text appears for a moment and vanishes** — something else has the serial
+port open and the two are overwriting each other. Opening the port now
+refuses outright and names the other process, so this should announce
+itself rather than look like a display fault.
+
+**The panel is blank, garbled, or flickers** — run `npm run say -- --pattern`
+first. A clean frame with four corner blocks means wiring and geometry are
+right and the problem is upstream. If the pattern itself is wrong, drop
+`AR_I2C_CLOCK` in `firmware/ar_subtitles/config.h` to 100000 (jumper wires
+are marginal at 400 kHz), and if the module is an SSD1315 or SSD1316 rather
+than an SSD1306, uncomment `AR_PANEL_SSD1316` there.
 
 **The mic meter is pinned at full** — capture gain is too high, which hurts
 recognition accuracy. Turn it down in `alsamixer` (F4 for capture).

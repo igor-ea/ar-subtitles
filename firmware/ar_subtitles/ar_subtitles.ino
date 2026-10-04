@@ -9,9 +9,14 @@
 //   c          clear and blank the panel
 //   b <0-255>  panel contrast
 //   f <0-4>    font index, see config.h
-//   s <text>   standby line, shown when no subtitles are active
+//   s <text>   standby clock only
+//   h <clock>|<label>|<bars>
+//              the whole standby HUD: big clock, a short right-hand label,
+//              and a 0-3 signal bar for the speech-recognition link
 //   p <0|1>    power save off / on
 //   ?          print status back over serial
+//   d          print the computed layout, for diagnosing a blank panel
+//   x          hold a test pattern, to judge the panel without any text
 //
 // On boot it reports whether the panel actually answered on the I2C bus,
 // so a dark display can be told apart from a miswired one, and how big its
@@ -24,12 +29,19 @@
 
 #include <U8g2lib.h>
 #include <Wire.h>
+#include <string.h>
 #include "config.h"
 
-#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
-U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE, AR_I2C_SCL, AR_I2C_SDA);
+#if defined(AR_PANEL_SSD1316)
+  #define AR_PANEL_CLASS U8G2_SSD1316_128X32_F_HW_I2C
 #else
-U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
+  #define AR_PANEL_CLASS U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C
+#endif
+
+#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
+AR_PANEL_CLASS u8g2(U8G2_R0, U8X8_PIN_NONE, AR_I2C_SCL, AR_I2C_SDA);
+#else
+AR_PANEL_CLASS u8g2(U8G2_R0, U8X8_PIN_NONE);
 #endif
 
 // Each Cyrillic face costs 3-5 KB of flash, which an Uno cannot spare, so
@@ -68,12 +80,18 @@ static uint16_t ringTotal = 0;
 
 static String committed;  // finalized transcript tail
 static String interim;    // in-flight words, replaced as they firm up
-static String standby;    // what to show when idle; the host pushes the clock
+// Standby HUD. The panel shows this far longer than it shows subtitles, so
+// the host keeps the clock fresh and the firmware drifts the whole group a
+// couple of pixels to spread OLED wear.
+static String hudClock;
+static String hudLabel;
+static uint8_t hudBars = 0;
 
 static char rx[AR_RX_BUFFER];
 static uint16_t rxLen = 0;
 
 static bool panelPresent = false;
+static bool testPattern = false;
 static uint8_t fontIndex = AR_DEFAULT_FONT;
 static uint8_t contrast = 255;
 static bool blanked = true;
@@ -166,19 +184,57 @@ static void wrapText(const String &text, uint8_t maxW) {
 
 // --- Rendering -------------------------------------------------------------
 
+// Signal bars, a right-hand label and a big clock. The whole group drifts a
+// few pixels on a timer so a static layout cannot burn into the panel.
+static void drawHud() {
+  const int8_t dx = (int8_t)((millis() / AR_IDLE_SHIFT_MS) & 0x03) - 1;
+
+  for (uint8_t i = 0; i < 3; i++) {
+    const uint8_t h = 2 + i * 2;
+    const int16_t x = 2 + dx + i * 4;
+    const int16_t y = 7 - h;
+    if (i < hudBars) {
+      u8g2.drawBox(x, y, 3, h);
+    } else {
+      u8g2.drawFrame(x, y, 3, h);
+    }
+  }
+
+  u8g2.setFont(u8g2_font_4x6_t_cyrillic);
+  if (hudLabel.length()) {
+    const int16_t w = u8g2.getUTF8Width(hudLabel.c_str());
+    u8g2.drawUTF8(PANEL_W - w - 2 + dx, 6, hudLabel.c_str());
+  }
+
+  if (hudClock.length()) {
+    u8g2.setFont(u8g2_font_logisoso16_tn);
+    const int16_t w = u8g2.getUTF8Width(hudClock.c_str());
+    u8g2.drawUTF8((PANEL_W - w) / 2 + dx, PANEL_H - 1, hudClock.c_str());
+  }
+
+  applyFont();  // put the subtitle font back
+}
+
 static void render() {
   u8g2.clearBuffer();
 
+  if (testPattern) {
+    // A frame proves the panel is addressed to its real edges, the corner
+    // blocks show whether rows are offset, and the text proves glyphs draw.
+    u8g2.drawFrame(0, 0, PANEL_W, PANEL_H);
+    u8g2.drawBox(2, 2, 8, 8);
+    u8g2.drawBox(PANEL_W - 10, 2, 8, 8);
+    u8g2.drawBox(2, PANEL_H - 10, 8, 8);
+    u8g2.drawBox(PANEL_W - 10, PANEL_H - 10, 8, 8);
+    u8g2.drawUTF8(16, PANEL_H / 2 + 4, "128x32 ЖЯ");
+    u8g2.sendBuffer();
+    lastDraw = millis();
+    dirty = false;
+    return;
+  }
+
   if (blanked) {
-    // Hop between corners so no run of pixels carries the standby line for
-    // hours on end.
-    if (standby.length()) {
-      const uint8_t slot = (millis() / AR_IDLE_SHIFT_MS) & 0x03;
-      const int16_t w = u8g2.getUTF8Width(standby.c_str());
-      const int16_t x = (slot & 1) ? (PANEL_W - w - 1) : 1;
-      const int16_t y = (slot & 2) ? (PANEL_H - 1) : u8g2.getAscent();
-      u8g2.drawUTF8(x, y, standby.c_str());
-    }
+    drawHud();
   } else {
     String full = committed;
     if (interim.length()) {
@@ -237,6 +293,7 @@ static void trimHistory() {
 }
 
 static void touch() {
+  testPattern = false;
   lastText = millis();
   if (blanked) {
     blanked = false;
@@ -268,7 +325,13 @@ static void handleLine(char *line) {
       touch();
       break;
 
+    case 'x':
+      testPattern = true;
+      dirty = true;
+      break;
+
     case 'c':
+      testPattern = false;
       committed = "";
       interim = "";
       blanked = true;
@@ -277,9 +340,25 @@ static void handleLine(char *line) {
       break;
 
     case 's':
-      standby = arg;
+      hudClock = arg;
       if (blanked) dirty = true;
       break;
+
+    case 'h': {
+      // clock|label|bars — split in place, the buffer is ours.
+      char *cut = strchr(arg, '|');
+      if (cut) *cut++ = '\0';
+      hudClock = arg;
+      if (cut) {
+        char *cut2 = strchr(cut, '|');
+        if (cut2) *cut2++ = '\0';
+        hudLabel = cut;
+        hudBars = cut2 ? (uint8_t)atoi(cut2) : 0;
+        if (hudBars > 3) hudBars = 3;
+      }
+      if (blanked) dirty = true;
+      break;
+    }
 
     case 'b':
       contrast = (uint8_t)atoi(arg);
@@ -295,6 +374,35 @@ static void handleLine(char *line) {
     case 'p':
       u8g2.setPowerSave(atoi(arg) ? 1 : 0);
       break;
+
+    case 'd': {
+      // What the renderer actually computes. A panel that stays dark while
+      // the transcript is clearly present is a geometry problem, and these
+      // are the numbers that show it.
+      const uint8_t pitch = u8g2.getMaxCharHeight();
+      const uint8_t cw = u8g2.getMaxCharWidth();
+      uint8_t visible = pitch ? PANEL_H / pitch : 1;
+      if (!visible) visible = 1;
+      if (visible > MAX_LINES) visible = MAX_LINES;
+      Serial.print(F("dbg charW="));
+      Serial.print(cw);
+      Serial.print(F(" charH="));
+      Serial.print(pitch);
+      Serial.print(F(" ascent="));
+      Serial.print(u8g2.getAscent());
+      Serial.print(F(" descent="));
+      Serial.print(u8g2.getDescent());
+      Serial.print(F(" rows="));
+      Serial.print(visible);
+      Serial.print(F(" wrapped="));
+      Serial.print(ringTotal);
+      Serial.print(F(" topY="));
+      const uint16_t have = ringTotal < visible ? ringTotal : visible;
+      Serial.print(have ? (int16_t)(PANEL_H - 1) - (int16_t)pitch * (int16_t)(have - 1) : -1);
+      Serial.print(F(" line0="));
+      Serial.println(have ? ring[(ringTotal - have) % MAX_LINES] : String("-"));
+      break;
+    }
 
     case '?':
       Serial.print(F("ok panel="));
@@ -353,16 +461,18 @@ void setup() {
   panelPresent = (Wire.endTransmission() == 0);
 
   u8g2.begin();
-  u8g2.setBusClock(400000);
+  u8g2.setBusClock(AR_I2C_CLOCK);
   applyFont();
   // Reserve now, before the wrap buffers fragment the heap: a String that
   // never has to grow can never fail to grow.
   committed.reserve(AR_HISTORY_CHARS + 8);
-  standby = F("AR");
+  hudClock = F("--:--");
+  hudLabel = F("AR");
   applyContrast();
 
-  committed = F("AR субтитры готовы");
-  touch();
+  blanked = true;
+  applyContrast();
+  dirty = true;
   render();
 
   Serial.print(F("ready panel="));
@@ -377,14 +487,14 @@ void setup() {
 void loop() {
   pumpSerial();
 
-  if (!blanked && millis() - lastText > AR_IDLE_BLANK_MS) {
+  if (!testPattern && !blanked && millis() - lastText > AR_IDLE_BLANK_MS) {
     blanked = true;
     applyContrast();
     dirty = true;
   }
 
   // The standby line moves on a timer, so idle still needs the odd redraw.
-  if (blanked && millis() - lastDraw >= AR_IDLE_REDRAW_MS) dirty = true;
+  if (!testPattern && blanked && millis() - lastDraw >= AR_IDLE_REDRAW_MS) dirty = true;
 
   if (dirty && millis() - lastDraw >= AR_REDRAW_INTERVAL_MS) render();
 }

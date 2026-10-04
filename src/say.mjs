@@ -27,13 +27,17 @@ for (let i = 0; i < argv.length; i++) {
   else words.push(a);
 }
 
-if (flags.has("--help") || (!words.length && !flags.has("--demo"))) {
+if (
+  flags.has("--help") ||
+  (!words.length && !flags.has("--demo") && !flags.has("--pattern"))
+) {
   console.log(`Push text to the glasses panel.
 
   npm run say -- "Привет, мир"
   npm run say -- --demo               canned wrapping / glyph test
   npm run say -- --translate "ciao, come stai?"
   npm run say -- --font 2 "текст"
+  npm run say -- --pattern            panel test pattern: frame, corners, text
   npm run say -- --no-serial --demo   terminal preview only`);
   process.exit(0);
 }
@@ -62,6 +66,18 @@ glasses.on?.("line", (line) => screen.log(`board: ${line}`));
 
 if (!(await glasses.waitForReady())) {
   screen.log("board did not answer — carrying on, the panel keeps its settings");
+}
+
+if (flags.has("--pattern")) {
+  // Judge the panel on its own: wiring, geometry and contrast, no pipeline.
+  glasses.testPattern();
+  glasses.diagnose();
+  await glasses.flush();
+  await sleep(1500);
+  screen.log("test pattern held — a clean frame with four corner blocks is correct");
+  screen.finish();
+  glasses.close();
+  process.exit(0);
 }
 
 glasses.setFont(font);

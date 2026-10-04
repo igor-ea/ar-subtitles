@@ -47,6 +47,17 @@
 // a few are strapped to 0x3D.
 #define AR_I2C_ADDR 0x3C
 
+// Bus speed. 400 kHz is fine on a PCB but marginal over loose jumper wires,
+// and a marginal bus shows up as text that flickers in and lands only
+// sometimes. 100 kHz is the safe choice while the thing is on a breadboard.
+#define AR_I2C_CLOCK 100000
+
+// Panel controller. Modules sold as "0.91 inch 128x32" carry an SSD1306, an
+// SSD1315 or an SSD1316. The first two usually accept the SSD1306 init;
+// if the panel stays dark or garbled, switch this on — SSD1316 is the
+// 128x32 sibling of the SSD1315 and U8g2 has no 128x32 SSD1315 setup.
+// #define AR_PANEL_SSD1316
+
 // --- I2C pins ------------------------------------------------------------
 // Left undefined, U8g2 uses the board's default Wire pins:
 //   Uno/Nano A4=SDA A5=SCL | ESP32 21/22 | ESP32-S3 varies by board.
