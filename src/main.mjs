@@ -10,6 +10,7 @@ import {
 import { Glasses, NullGlasses } from "./glasses.mjs";
 import { Screen, fontGeometry } from "./preview.mjs";
 import { Pacer } from "./pacer.mjs";
+import { SessionLog } from "./session-log.mjs";
 
 // Mirror of what the firmware keeps, so the terminal panel and the real
 // panel show the same thing.
@@ -40,6 +41,13 @@ if (translatorProblem) {
 const font = args.font ?? config.panel.font;
 const screen = new Screen({ font });
 
+// Every step gets a timecode. By the time something looks wrong on the
+// panel the words that caused it have scrolled away, so the shape of the
+// traffic has to be readable afterwards.
+const log = new SessionLog({ enabled: !args.noLog });
+if (log.error) screen.log(`session log: ${log.error}`);
+log.event("start", "", `stt=${config.stt.model}/${config.stt.language} font=${font}`);
+
 // --- Output: the glasses, or nothing if no board is attached --------------
 
 let glasses;
@@ -63,8 +71,14 @@ if (args.noSerial) {
   }
 }
 
-glasses.on?.("line", (line) => screen.log(`board: ${line}`));
-glasses.on?.("error", (err) => screen.log(`serial: ${err.message}`));
+glasses.on?.("line", (line) => {
+  screen.log(`board: ${line}`);
+  log.event("board", line);
+});
+glasses.on?.("error", (err) => {
+  screen.log(`serial: ${err.message}`);
+  log.event("serial", err.message);
+});
 
 if (!(await glasses.waitForReady())) {
   screen.log("board did not answer — carrying on, the panel keeps its settings");
@@ -143,9 +157,13 @@ const pacer = new Pacer({
 function show(text) {
   appendCommitted(text);
   glasses.final(text);
+  log.event("panel", text);
 }
 
-pacer.on("line", show);
+pacer.on("line", (chunk) => {
+  log.event("release", chunk, `backlog ${pacer.backlog}`);
+  show(chunk);
+});
 
 function appendCommitted(text) {
   committed = committed ? `${committed} ${text}` : text;
@@ -166,6 +184,7 @@ const stt = new SpeechToText({
 });
 
 stt.on("open", () => {
+  log.event("stt", "", "connected");
   sttLive = true;
   pushHud();
   screen.setStatus(
@@ -174,6 +193,7 @@ stt.on("open", () => {
 });
 
 stt.on("close", (code) => {
+  log.event("stt", "", `disconnected code=${code}`);
   sttLive = false;
   pushHud();
   screen.setStatus(`stt disconnected (${code}), retrying…`);
@@ -185,6 +205,7 @@ stt.on("error", (err) => {
 });
 
 stt.on("interim", ({ text }) => {
+  log.event("interim", text);
   if (config.translate.interim) {
     maybeTranslateInterim(text);
   } else if (
@@ -205,22 +226,34 @@ stt.on("interim", ({ text }) => {
 let finalQueue = Promise.resolve();
 
 stt.on("final", ({ text, language }) => {
+  log.event("final", text, `lang=${language ?? "?"}`);
   finalQueue = finalQueue.then(() => handleFinal(text, language));
 });
 
 async function handleFinal(text, language) {
+  const started = Date.now();
   try {
     const { text: translated, skipped } = await translator.translate(text, {
       language,
       remember: true,
     });
+    log.event(
+      skipped ? "skip" : "translate",
+      skipped ? "" : translated,
+      `${Date.now() - started}ms`,
+    );
     const out = translated || (skipped ? text : "");
     if (!out) return;
-    if (paced) pacer.push(out);
-    else show(out);
+    if (paced) {
+      pacer.push(out);
+      log.event("queue", "", `+${[...out].length} chars, backlog ${pacer.backlog}`);
+    } else {
+      show(out);
+    }
     screen.log(`${language ?? "??"}: ${text}\n→ ${out}`);
   } catch (err) {
     screen.log(`translate: ${err.message}`);
+    log.event("error", err.message, `${Date.now() - started}ms`);
     // Better a line of Italian on the panel than a gap.
     if (paced) pacer.push(text);
     else show(text);
@@ -283,6 +316,7 @@ async function shutdown() {
 
   clearInterval(standbyTimer);
   pacer.stop();
+  log.close();
   mic.stop();
   await stt.close();
   await translator.close?.();
@@ -315,6 +349,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--no-serial") out.noSerial = true;
     else if (a === "--no-translate") out.noTranslate = true;
+    else if (a === "--no-log") out.noLog = true;
     else if (a === "--help" || a === "-h") out.help = true;
     else if (a === "--font") out.font = Number.parseInt(argv[++i], 10);
     else if (a === "--port") out.port = argv[++i];
@@ -330,6 +365,7 @@ function usage() {
   npm start                     microphone → Deepgram → Claude → glasses
   npm start -- --no-serial      no board attached, terminal preview only
   npm start -- --no-translate   skip translation, show the speech as spoken
+  npm start -- --no-log         do not record the session to logs/
   npm start -- --font 0         panel font index (0..4, see config.h)
   npm start -- --port /dev/ttyUSB0
   npm start -- --device plughw:1,0    ALSA capture device (arecord -L)

@@ -326,7 +326,11 @@ static void render() {
     // older ones climb out of the top. Growing downward from the top
     // instead makes short phrases hang in mid-air and jump when the panel
     // finally fills.
-    int16_t y = (int16_t)(PANEL_H - 1) + (int16_t)scrollPx
+    // The baseline sits a descender's height off the bottom edge. Pinning it
+    // to the last row instead pushed the tails of д, у and р off the panel,
+    // which reads as a bottom line cut in half.
+    const int16_t bottom = (int16_t)(PANEL_H - 1) + u8g2.getDescent();
+    int16_t y = bottom + (int16_t)scrollPx
               - (int16_t)pitch * (int16_t)(have - 1);
     for (uint16_t k = 0; k < have; k++) {
       const uint16_t idx = (first + k) % MAX_LINES;
@@ -363,9 +367,9 @@ static void applyFont() {
 // remove() shifts in place. substring() would allocate a second buffer as
 // large as the text already held, which an Uno cannot spare — the String
 // then silently came back empty and the whole transcript vanished.
-static void trimHistory() {
-  if (committed.length() <= AR_HISTORY_CHARS) return;
-  uint16_t cut = committed.length() - AR_HISTORY_CHARS;
+static void trimTo(uint16_t maxBytes) {
+  if (committed.length() <= maxBytes) return;
+  uint16_t cut = committed.length() - maxBytes;
   while (cut < committed.length() && isContinuation((uint8_t)committed[cut])) cut++;
   committed.remove(0, cut);
 }
@@ -390,9 +394,16 @@ static void handleLine(char *line) {
   switch (op) {
     case 't':
       if (*arg) {
+        // Trim before appending, never after. Growing past the capacity
+        // reserved at boot needs a reallocation, and a failed one silently
+        // does nothing: the panel would freeze while the host carried on
+        // sending. Making room first means the buffer never has to grow.
+        const uint16_t add = strlen(arg);
+        trimTo(AR_HISTORY_CHARS > add + 1
+                   ? (uint16_t)(AR_HISTORY_CHARS - add - 1)
+                   : 0);
         if (committed.length()) committed += ' ';
         committed += arg;
-        trimHistory();
       }
       interim = "";
       touch();
@@ -478,7 +489,8 @@ static void handleLine(char *line) {
       Serial.print(ringTotal);
       Serial.print(F(" topY="));
       const uint16_t have = ringTotal < visible ? ringTotal : visible;
-      Serial.print(have ? (int16_t)(PANEL_H - 1) - (int16_t)pitch * (int16_t)(have - 1) : -1);
+      const int16_t bottom = (int16_t)(PANEL_H - 1) + u8g2.getDescent();
+      Serial.print(have ? bottom - (int16_t)pitch * (int16_t)(have - 1) : -1);
       Serial.print(F(" line0="));
       if (have) {
         const uint16_t idx = (ringTotal - have) % MAX_LINES;
@@ -556,6 +568,7 @@ void setup() {
   // Reserve now, before the wrap buffers fragment the heap: a String that
   // never has to grow can never fail to grow.
   committed.reserve(AR_HISTORY_CHARS + 8);
+  interim.reserve(AR_RX_BUFFER);
   hudClock = F("--:--");
   hudLabel = F("AR");
   applyContrast();

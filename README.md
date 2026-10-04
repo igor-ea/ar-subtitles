@@ -251,6 +251,24 @@ With it off, `SHOW_SOURCE_INTERIM=true` shows the raw Italian or English while
 a phrase is still being spoken, then replaces it with the Russian once the
 phrase settles. That part is free.
 
+## Session logs
+
+Every run writes a timestamped record to `logs/`, because by the time
+something looks wrong on the panel the words that caused it have scrolled
+away. One line per event, elapsed seconds since the run started, so the
+shape of the traffic is visible: silences, bursts, how long a translation
+took, and what actually reached the panel.
+
+```
++    1.112  final       lang=ru "Привет как дела сегодня в Палермо очень жарко"
++    1.112  queue       +45 chars, backlog 0
++    1.113  release     backlog 20 "Привет как дела сегодня в"
++    1.113  panel      "Привет как дела сегодня в"
++    2.480  release     backlog 0 "Палермо очень жарко"
+```
+
+`npm start -- --no-log` turns it off.
+
 ## Troubleshooting
 
 **`cannot open /dev/ttyUSB0: EACCES`** — `sudo usermod -aG dialout $USER`,
