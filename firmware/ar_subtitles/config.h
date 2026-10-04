@@ -23,8 +23,13 @@
 #define AR_IDLE_SHIFT_MS 20000UL
 #define AR_IDLE_REDRAW_MS 2000UL
 
-// Max redraw rate. Subtitles arrive faster than the eye needs.
-#define AR_REDRAW_INTERVAL_MS 50UL
+// Max redraw rate. Low enough to animate the scroll smoothly, high enough
+// that a frame always finishes before the next one is due.
+#define AR_REDRAW_INTERVAL_MS 25UL
+
+// Smooth scrolling. New text slides up into place instead of snapping a
+// whole line at a time. Pixels per frame: smaller is smoother and slower.
+#define AR_SCROLL_STEP 2
 
 // How much committed (finalized) text to keep. Only the tail is ever
 // visible, so this just needs to cover a few lines of wrap.
@@ -47,10 +52,11 @@
 // a few are strapped to 0x3D.
 #define AR_I2C_ADDR 0x3C
 
-// Bus speed. 400 kHz is fine on a PCB but marginal over loose jumper wires,
-// and a marginal bus shows up as text that flickers in and lands only
-// sometimes. 100 kHz is the safe choice while the thing is on a breadboard.
-#define AR_I2C_CLOCK 100000
+// Bus speed. 400 kHz pushes a full frame in about 12 ms, which the scroll
+// animation needs; at 100 kHz the same frame takes 46 ms and the loop is
+// blocked for all of it. Drop to 100000 only if the panel garbles on long
+// jumper wires.
+#define AR_I2C_CLOCK 400000
 
 // Panel controller. Modules sold as "0.91 inch 128x32" carry an SSD1306, an
 // SSD1315 or an SSD1316. The first two usually accept the SSD1306 init;

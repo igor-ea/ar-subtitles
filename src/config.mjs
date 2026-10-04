@@ -42,6 +42,15 @@ export const config = {
     port: str("SERIAL_PORT") || null,
     baud: num("SERIAL_BAUD", 115200),
   },
+  display: {
+    // Characters per second released to the panel. Recognition settles whole
+    // sentences at once and they scroll past unread, so text is metered out
+    // instead. Subtitle guidance is roughly 15-20. Set 0 to send everything
+    // the moment it arrives.
+    cps: num("DISPLAY_CPS", 16),
+    minLineMs: num("DISPLAY_MIN_LINE_MS", 600),
+    lagChars: num("DISPLAY_LAG_CHARS", 140),
+  },
   panel: {
     font: num("PANEL_FONT", 1),
     contrast: num("PANEL_CONTRAST", 255),

@@ -8,7 +8,8 @@ import {
   translatorBadge,
 } from "./translator.mjs";
 import { Glasses, NullGlasses } from "./glasses.mjs";
-import { Screen } from "./preview.mjs";
+import { Screen, fontGeometry } from "./preview.mjs";
+import { Pacer } from "./pacer.mjs";
 
 // Mirror of what the firmware keeps, so the terminal panel and the real
 // panel show the same thing.
@@ -127,6 +128,25 @@ let interimInFlight = false;
 let lastInterimAt = 0;
 let lastInterimSource = "";
 
+// --- Paced output --------------------------------------------------------
+// Recognition can settle a whole sentence at once, and the panel only holds
+// a few lines, so an unmetered dump scrolls past before it can be read.
+
+const paced = config.display.cps > 0;
+const pacer = new Pacer({
+  cols: fontGeometry(font).cols,
+  cps: config.display.cps,
+  minLineMs: config.display.minLineMs,
+  lagChars: config.display.lagChars,
+});
+
+function show(text) {
+  appendCommitted(text);
+  glasses.final(text);
+}
+
+pacer.on("line", show);
+
 function appendCommitted(text) {
   committed = committed ? `${committed} ${text}` : text;
   const chars = [...committed];
@@ -167,7 +187,11 @@ stt.on("error", (err) => {
 stt.on("interim", ({ text }) => {
   if (config.translate.interim) {
     maybeTranslateInterim(text);
-  } else if (config.showSourceInterim && text.split(" ").length >= 2) {
+  } else if (
+    config.showSourceInterim &&
+    text.split(" ").length >= 2 &&
+    pacer.idle // live words would fight whatever is still being metered out
+  ) {
     // Untranslated, but it costs nothing and proves the mic is live. A
     // single word is withheld: recognition revises those constantly and the
     // panel just flickers.
@@ -192,14 +216,14 @@ async function handleFinal(text, language) {
     });
     const out = translated || (skipped ? text : "");
     if (!out) return;
-    appendCommitted(out);
-    glasses.final(out);
+    if (paced) pacer.push(out);
+    else show(out);
     screen.log(`${language ?? "??"}: ${text}\n→ ${out}`);
   } catch (err) {
     screen.log(`translate: ${err.message}`);
     // Better a line of Italian on the panel than a gap.
-    appendCommitted(text);
-    glasses.final(text);
+    if (paced) pacer.push(text);
+    else show(text);
   }
 }
 
@@ -258,6 +282,7 @@ async function shutdown() {
   shuttingDown = true;
 
   clearInterval(standbyTimer);
+  pacer.stop();
   mic.stop();
   await stt.close();
   await translator.close?.();

@@ -92,6 +92,11 @@ static uint16_t rxLen = 0;
 
 static bool panelPresent = false;
 static bool testPattern = false;
+
+// Smooth scroll. Holds how far the view is still displaced downward, in
+// pixels, while new text slides up into position.
+static uint8_t scrollPx = 0;
+static uint16_t shownLines = 0;
 static uint8_t fontIndex = AR_DEFAULT_FONT;
 static uint8_t contrast = 255;
 static bool blanked = true;
@@ -248,23 +253,43 @@ static void render() {
     if (!visible) visible = 1;
     if (visible > MAX_LINES) visible = MAX_LINES;
 
-    const uint16_t have = ringTotal < visible ? ringTotal : visible;
+    // New lines start displaced downward and climb into place over the next
+    // few frames, so text scrolls rather than snapping a whole row at once.
+    if (ringTotal > shownLines && shownLines > 0) {
+      uint16_t grew = ringTotal - shownLines;
+      if (grew > visible) grew = visible;
+      const uint16_t px = grew * pitch;
+      scrollPx = px > PANEL_H ? PANEL_H : (uint8_t)px;
+    }
+    shownLines = ringTotal;
+
+    // While sliding, one extra line is drawn so the top edge does not open
+    // up a gap as everything moves down.
+    uint16_t want = visible + (scrollPx ? 1 : 0);
+    if (want > MAX_LINES) want = MAX_LINES;
+    const uint16_t have = ringTotal < want ? ringTotal : want;
     const uint16_t first = ringTotal - have;
 
     // Bottom-aligned: the newest line always sits on the bottom row and
     // older ones climb out of the top. Growing downward from the top
     // instead makes short phrases hang in mid-air and jump when the panel
     // finally fills.
-    int16_t y = (int16_t)(PANEL_H - 1) - (int16_t)pitch * (int16_t)(have - 1);
+    int16_t y = (int16_t)(PANEL_H - 1) + (int16_t)scrollPx
+              - (int16_t)pitch * (int16_t)(have - 1);
     for (uint16_t k = 0; k < have; k++) {
       u8g2.drawUTF8(0, y, ring[(first + k) % MAX_LINES].c_str());
       y += pitch;
+    }
+
+    if (scrollPx) {
+      scrollPx = scrollPx > AR_SCROLL_STEP ? scrollPx - AR_SCROLL_STEP : 0;
     }
   }
 
   u8g2.sendBuffer();
   lastDraw = millis();
-  dirty = false;
+  // One more frame is owed while the scroll is still settling.
+  dirty = scrollPx > 0;
 }
 
 // Standby is dimmed: it is on screen far longer than any subtitle.
@@ -332,6 +357,8 @@ static void handleLine(char *line) {
 
     case 'c':
       testPattern = false;
+      scrollPx = 0;
+      shownLines = 0;
       committed = "";
       interim = "";
       blanked = true;
