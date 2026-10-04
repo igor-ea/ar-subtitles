@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { StringDecoder } from "node:string_decoder";
 
 // A command has to fit the board's serial receive buffer whole. An AVR
 // buffers only 64 bytes and a redraw blocks its loop for over ten
@@ -119,6 +120,11 @@ export class Glasses extends EventEmitter {
     this.baud = baud;
     this.fd = null;
     this.rxBuffer = "";
+    // A read can land mid-character: Cyrillic is two bytes and arrives in
+    // whatever chunks the port gives us. Decoding each chunk on its own turns
+    // the split character into a pair of replacement marks, so the decoder
+    // has to carry the incomplete tail across reads.
+    this.decoder = new StringDecoder("utf8");
     this.payloadLimit = DEFAULT_PAYLOAD;
     this.queue = [];
     this.draining = false;
@@ -208,7 +214,7 @@ export class Glasses extends EventEmitter {
           return;
         }
         if (count > 0) {
-          this.rxBuffer += buf.subarray(0, count).toString("utf8");
+          this.rxBuffer += this.decoder.write(buf.subarray(0, count));
           let nl;
           while ((nl = this.rxBuffer.indexOf("\n")) >= 0) {
             const line = this.rxBuffer.slice(0, nl).trim();
@@ -218,7 +224,7 @@ export class Glasses extends EventEmitter {
               // a line, so a message is only trusted once it starts with
               // something the firmware actually says. Fragments would
               // otherwise poison the capacity probe and clutter the log.
-              if (/^(ready|ok |warn|dbg )/.test(line)) {
+              if (/^(ready|ok |warn|dbg |shown)/.test(line)) {
                 this.#learnCapacity(line);
                 this.emit("line", line);
               } else {
@@ -365,6 +371,12 @@ export class Glasses extends EventEmitter {
     this.#enqueue(`h ${safe(clock)}|${safe(label)}|${Math.max(0, Math.min(3, bars))}`);
   }
 
+  /**
+   * Have the board report what it actually displays, each time the content
+   * changes. The session log can then be read against what the eye saw.
+   */
+  verbose(on = true) { this.#enqueue(`v ${on ? 1 : 0}`); }
+
   /** Hold a geometry test pattern, to judge the panel without any text. */
   testPattern() { this.#enqueue("x"); }
 
@@ -404,6 +416,7 @@ export class NullGlasses extends EventEmitter {
   hud() {}
   testPattern() {}
   diagnose() {}
+  verbose() {}
   final() {}
   interim() {}
   clear() {}

@@ -210,11 +210,18 @@ settles a whole sentence at once, and the panel holds only a few lines, so
 sent straight through the text lands in one frame and scrolls past unread.
 
 Output is queued and released about a line a second, `DISPLAY_CPS`
-characters per second. A fixed rate would fall steadily further behind a
-talkative speaker, so the rate rises with the backlog: a small queue reads
-comfortably, a large one catches up, capped so it never simply dumps. The
-first chunk after a quiet spell goes out immediately, so nothing is added to
-the latency that matters. `DISPLAY_CPS=0` turns metering off.
+characters per second, with `DISPLAY_MIN_LINE_MS` as a hard floor on how
+briefly a chunk can stand. The first chunk after a quiet spell goes out
+immediately, so nothing is added to the latency that matters.
+`DISPLAY_CPS=0` turns metering off.
+
+A fixed rate falls steadily further behind a talkative speaker, so the rate
+rises with the backlog — but only to `DISPLAY_CATCH_UP`, which is 1.6 and
+deliberately low. Catching up hard is exactly what makes a burst delayed by
+speech recognition flick past unread; arriving late but legible beats
+arriving on time and unreadable. Past `DISPLAY_MAX_BACKLOG` characters the
+oldest are dropped instead, being too stale to be worth reading, and the
+drop is logged.
 
 New text slides up into place over a few frames rather than snapping a whole
 row at a time. `AR_SCROLL_STEP` in the firmware config sets how many pixels
@@ -267,7 +274,17 @@ took, and what actually reached the panel.
 +    2.480  release     backlog 0 "Палермо очень жарко"
 ```
 
-`npm start -- --no-log` turns it off.
+The board reports what it actually draws, so both sides of the link appear
+in one timeline and can be compared:
+
+```
++    2.638  release     backlog 71 "Привет как дела сегодня в"
++    2.665  board      "shown | Привет как дела сегодня в"
++    3.790  release     backlog 49 "Палермо очень жарко а"
++    3.824  board      "shown | Привет как дела сегодня в | Палермо очень жарко а"
+```
+
+`npm start -- --no-log` turns both off.
 
 ## Troubleshooting
 

@@ -48,8 +48,12 @@ export const config = {
     // instead. Subtitle guidance is roughly 15-20. Set 0 to send everything
     // the moment it arrives.
     cps: num("DISPLAY_CPS", 16),
-    minLineMs: num("DISPLAY_MIN_LINE_MS", 600),
-    lagChars: num("DISPLAY_LAG_CHARS", 140),
+    minLineMs: num("DISPLAY_MIN_LINE_MS", 900),
+    lagChars: num("DISPLAY_LAG_CHARS", 200),
+    // Low on purpose: catching up hard is what makes a delayed burst flick
+    // past unread.
+    maxCatchUp: Number(str("DISPLAY_CATCH_UP", "1.6")) || 1.6,
+    maxBacklog: num("DISPLAY_MAX_BACKLOG", 600),
   },
   panel: {
     font: num("PANEL_FONT", 1),

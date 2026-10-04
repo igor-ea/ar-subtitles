@@ -17,6 +17,8 @@
 //   ?          print status back over serial
 //   d          print the computed layout, for diagnosing a blank panel
 //   x          hold a test pattern, to judge the panel without any text
+//   v <0|1>    report every change of what is actually on the panel, so the
+//              host log can be compared against what the eye saw
 //
 // On boot it reports whether the panel actually answered on the I2C bus,
 // so a dark display can be told apart from a miswired one, and how big its
@@ -95,6 +97,12 @@ static uint16_t rxLen = 0;
 
 static bool panelPresent = false;
 static bool testPattern = false;
+
+// Report what the panel is showing whenever it changes. Scroll frames do not
+// count: the content is the same, only its position moves.
+static bool reportShown = false;
+static uint16_t reportedLines = 0xFFFF;
+static uint16_t reportedLen = 0xFFFF;
 
 // Smooth scroll. Holds how far the view is still displaced downward, in
 // pixels, while new text slides up into position.
@@ -230,13 +238,18 @@ static void wrapText(uint8_t cols) {
   if (open) ringPush(ls, le);
 }
 
-// Copy one span into the scratch buffer and draw it.
-static void drawSpan(uint16_t start, uint16_t stop, int16_t y) {
+// Copy one span into the scratch buffer, NUL-terminated.
+static void loadSpan(uint16_t start, uint16_t stop) {
   uint16_t k = 0;
   for (uint16_t i = start; i < stop && k < AR_SCRATCH - 1; i++) {
     scratch[k++] = textAt(i);
   }
   scratch[k] = '\0';
+}
+
+// Copy one span into the scratch buffer and draw it.
+static void drawSpan(uint16_t start, uint16_t stop, int16_t y) {
+  loadSpan(start, stop);
   u8g2.drawUTF8(0, y, scratch);
 }
 
@@ -341,6 +354,20 @@ static void render() {
     if (scrollPx) {
       scrollPx = scrollPx > AR_SCROLL_STEP ? scrollPx - AR_SCROLL_STEP : 0;
     }
+
+    if (reportShown &&
+        (ringTotal != reportedLines || textLen() != reportedLen)) {
+      reportedLines = ringTotal;
+      reportedLen = textLen();
+      Serial.print(F("shown"));
+      for (uint16_t k = 0; k < have; k++) {
+        const uint16_t idx = (first + k) % MAX_LINES;
+        loadSpan(lineStart[idx], lineStop[idx]);
+        Serial.print(F(" | "));
+        Serial.print(scratch);
+      }
+      Serial.println();
+    }
   }
 
   u8g2.sendBuffer();
@@ -412,6 +439,13 @@ static void handleLine(char *line) {
     case 'i':
       interim = arg;
       touch();
+      break;
+
+    case 'v':
+      reportShown = atoi(arg) != 0;
+      reportedLines = 0xFFFF;  // force one report of the current state
+      reportedLen = 0xFFFF;
+      dirty = true;
       break;
 
     case 'x':

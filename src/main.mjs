@@ -86,6 +86,9 @@ if (!(await glasses.waitForReady())) {
 
 glasses.setFont(font);
 glasses.setContrast(config.panel.contrast);
+// With a session log running, have the board say what it actually shows so
+// the two timelines can be compared.
+glasses.verbose(!args.noLog);
 glasses.clear();
 
 // --- Standby HUD ---------------------------------------------------------
@@ -152,6 +155,13 @@ const pacer = new Pacer({
   cps: config.display.cps,
   minLineMs: config.display.minLineMs,
   lagChars: config.display.lagChars,
+  maxCatchUp: config.display.maxCatchUp,
+  maxBacklog: config.display.maxBacklog,
+});
+
+pacer.on("dropped", (chars) => {
+  screen.log(`dropped ${chars} characters, too far behind to read`);
+  log.event("dropped", "", `${chars} chars`);
 });
 
 function show(text) {

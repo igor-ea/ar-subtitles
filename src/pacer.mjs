@@ -20,16 +20,26 @@ export class Pacer extends EventEmitter {
    * @param cols       characters per panel line, the release granularity
    * @param cps        characters per second at rest; subtitle guidance is
    *                   roughly 15-20 for comfortable reading
-   * @param minLineMs  floor on how briefly a chunk can be left standing
+   * @param minLineMs  hard floor on how briefly a chunk can stand. With four
+   *                   rows on the panel a chunk stays visible for about four
+   *                   times this, so it decides whether text can be read at
+   *                   all when the queue is long
    * @param lagChars   backlog at which the rate has doubled
-   * @param maxCatchUp ceiling on the speed-up, so it never simply dumps
+   * @param maxCatchUp ceiling on the speed-up. Kept low on purpose: catching
+   *                   up aggressively is exactly what makes a delayed burst
+   *                   flick past unread, and arriving late but legible beats
+   *                   arriving on time and unreadable
+   * @param maxBacklog characters beyond which the oldest are dropped, since
+   *                   by then they are too stale to be worth reading. 0
+   *                   never drops
    */
   constructor({
     cols = 25,
     cps = 16,
-    minLineMs = 600,
-    lagChars = 140,
-    maxCatchUp = 4,
+    minLineMs = 900,
+    lagChars = 200,
+    maxCatchUp = 1.6,
+    maxBacklog = 600,
   } = {}) {
     super();
     this.cols = cols;
@@ -37,6 +47,7 @@ export class Pacer extends EventEmitter {
     this.minLineMs = minLineMs;
     this.lagChars = lagChars;
     this.maxCatchUp = maxCatchUp;
+    this.maxBacklog = maxBacklog;
     this.pending = [];
     this.timer = null;
   }
@@ -55,6 +66,18 @@ export class Pacer extends EventEmitter {
     const words = String(text).split(/\s+/).filter(Boolean);
     if (!words.length) return;
     this.pending.push(...words);
+
+    // A queue this far behind will never be caught up at a readable pace,
+    // and the oldest of it is no longer worth reading. Drop it rather than
+    // race through everything.
+    if (this.maxBacklog > 0) {
+      let dropped = 0;
+      while (this.backlog > this.maxBacklog && this.pending.length > 1) {
+        dropped += [...this.pending.shift()].length + 1;
+      }
+      if (dropped) this.emit("dropped", dropped);
+    }
+
     if (this.timer === null) this.#release();
   }
 
