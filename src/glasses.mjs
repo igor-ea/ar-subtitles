@@ -13,9 +13,18 @@ const DEFAULT_PAYLOAD = 48;
 // and whatever is still draining from the previous line.
 const PAYLOAD_MARGIN = 16;
 
-// Breathing room after each command so the board can finish a redraw before
-// the next one lands.
-const SETTLE_MS = 20;
+// And a ceiling regardless of how much the board can hold. A bigger buffer
+// should become headroom, not longer commands: the panel shows about a
+// hundred characters, so nothing is gained by filling the buffer, and a
+// command that nearly fills it leaves no room for the next one to arrive
+// while a frame is being pushed.
+const MAX_PAYLOAD = 64;
+
+// Breathing room after each command. The board can be blocked for a frame
+// (about 12 ms) plus a report of what it drew, so anything tighter than this
+// risks the next command landing with nowhere to go. At roughly a command a
+// second this costs nothing.
+const SETTLE_MS = 50;
 
 /**
  * Serial ports that look like a plugged-in board, one entry per physical
@@ -224,7 +233,7 @@ export class Glasses extends EventEmitter {
               // a line, so a message is only trusted once it starts with
               // something the firmware actually says. Fragments would
               // otherwise poison the capacity probe and clutter the log.
-              if (/^(ready|ok |warn|dbg |shown)/.test(line)) {
+              if (/^(ready|ok |warn|dbg |shown|hb )/.test(line)) {
                 this.#learnCapacity(line);
                 this.emit("line", line);
               } else {
@@ -247,7 +256,7 @@ export class Glasses extends EventEmitter {
     if (!match) return;
     const capacity = Number.parseInt(match[1], 10);
     if (!Number.isFinite(capacity) || capacity < 32) return;
-    this.payloadLimit = Math.max(24, capacity - PAYLOAD_MARGIN);
+    this.payloadLimit = Math.min(MAX_PAYLOAD, Math.max(24, capacity - PAYLOAD_MARGIN));
   }
 
   /**

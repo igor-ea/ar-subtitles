@@ -101,13 +101,23 @@ static bool testPattern = false;
 // Report what the panel is showing whenever it changes. Scroll frames do not
 // count: the content is the same, only its position moves.
 static bool reportShown = false;
-static uint16_t reportedLines = 0xFFFF;
-static uint16_t reportedLen = 0xFFFF;
+static unsigned long lastBeat = 0;
+// A checksum of the visible layout, not just its size: the same number of
+// characters wrapped differently is a different screen, and comparing
+// lengths alone hid most changes.
+static uint16_t reportedMark = 0xFFFF;
 
-// Smooth scroll. Holds how far the view is still displaced downward, in
-// pixels, while new text slides up into position.
-static uint8_t scrollPx = 0;
+// Teleprompter scroll. Holds how far the view is still displaced downward,
+// in eighths of a pixel — whole pixels are too coarse a step to move
+// smoothly at a readable speed.
+static uint16_t scroll8 = 0;
 static uint16_t shownLines = 0;
+
+// Wrapping is the expensive part of a frame and it only changes when the
+// text does. A scroll frame moves the same lines, so re-wrapping on every
+// one of them starved the serial parser and commands arrived spliced
+// together, with the command letter embedded in the text.
+static bool textDirty = true;
 static uint8_t fontIndex = AR_DEFAULT_FONT;
 static uint8_t contrast = 255;
 static bool blanked = true;
@@ -253,6 +263,8 @@ static void drawSpan(uint16_t start, uint16_t stop, int16_t y) {
   u8g2.drawUTF8(0, y, scratch);
 }
 
+static void pumpSerial();
+
 // --- Rendering -------------------------------------------------------------
 
 // Signal bars, a right-hand label and a big clock. The whole group drifts a
@@ -311,26 +323,33 @@ static void render() {
     // in place, which is the whole point of the offset-based wrap.
     const uint8_t charW = u8g2.getMaxCharWidth();
     const uint8_t cols = charW ? (uint8_t)(PANEL_W / charW) : 20;
-    wrapText(cols);
+    if (textDirty) {
+      wrapText(cols);
+      textDirty = false;
+    }
 
     const uint8_t pitch = u8g2.getMaxCharHeight();
     uint8_t visible = pitch ? PANEL_H / pitch : 1;
     if (!visible) visible = 1;
     if (visible > MAX_LINES) visible = MAX_LINES;
 
-    // New lines start displaced downward and climb into place over the next
-    // few frames, so text scrolls rather than snapping a whole row at once.
+    // Each new line adds the distance it has to travel. Accumulating rather
+    // than overwriting means a burst keeps the text moving instead of
+    // restarting the slide from a single line's worth.
     if (ringTotal > shownLines && shownLines > 0) {
       uint16_t grew = ringTotal - shownLines;
       if (grew > visible) grew = visible;
-      const uint16_t px = grew * pitch;
-      scrollPx = px > PANEL_H ? PANEL_H : (uint8_t)px;
+      const uint32_t owed = (uint32_t)scroll8 + (uint32_t)grew * pitch * 8;
+      const uint32_t ceiling = (uint32_t)PANEL_H * 8;
+      scroll8 = owed > ceiling ? (uint16_t)ceiling : (uint16_t)owed;
     }
     shownLines = ringTotal;
 
+    const uint8_t scrollPx = (uint8_t)(scroll8 / 8);
+
     // While sliding, one extra line is drawn so the top edge does not open
     // up a gap as everything moves down.
-    uint16_t want = visible + (scrollPx ? 1 : 0);
+    uint16_t want = visible + (scroll8 ? 1 : 0);
     if (want > MAX_LINES) want = MAX_LINES;
     const uint16_t have = ringTotal < want ? ringTotal : want;
     const uint16_t first = ringTotal - have;
@@ -351,14 +370,24 @@ static void render() {
       y += pitch;
     }
 
-    if (scrollPx) {
-      scrollPx = scrollPx > AR_SCROLL_STEP ? scrollPx - AR_SCROLL_STEP : 0;
+    if (scroll8) {
+      // A steady creep, plus a gentle proportional catch-up so a burst of
+      // text does not take forever to settle.
+      uint16_t step =
+          (uint16_t)((AR_SCROLL_SPEED * 8UL * AR_REDRAW_INTERVAL_MS) / 1000UL);
+      if (step < 1) step = 1;
+      const uint16_t catchUp = scroll8 / AR_SCROLL_CATCHUP;
+      if (catchUp > step) step = catchUp;
+      scroll8 = scroll8 > step ? scroll8 - step : 0;
     }
 
-    if (reportShown &&
-        (ringTotal != reportedLines || textLen() != reportedLen)) {
-      reportedLines = ringTotal;
-      reportedLen = textLen();
+    uint16_t mark = ringTotal * 31u + textLen();
+    for (uint16_t k = 0; k < have; k++) {
+      const uint16_t idx = (first + k) % MAX_LINES;
+      mark = mark * 31u + lineStart[idx] * 7u + lineStop[idx];
+    }
+    if (reportShown && mark != reportedMark) {
+      reportedMark = mark;
       // Report only the rows that are actually readable. While scrolling an
       // extra line is drawn, but it is on its way off the panel and listing
       // it would overstate what the eye could see.
@@ -374,10 +403,15 @@ static void render() {
     }
   }
 
+  // Pushing the frame blocks for about 12 ms at 400 kHz, which is long
+  // enough to overrun a 64-byte receive buffer. Take whatever has arrived
+  // before and after rather than only between frames.
+  pumpSerial();
   u8g2.sendBuffer();
+  pumpSerial();
   lastDraw = millis();
   // One more frame is owed while the scroll is still settling.
-  dirty = scrollPx > 0;
+  dirty = scroll8 > 0;
 }
 
 // Standby is dimmed: it is on screen far longer than any subtitle.
@@ -407,6 +441,7 @@ static void trimTo(uint16_t maxBytes) {
 
 static void touch() {
   testPattern = false;
+  textDirty = true;
   lastText = millis();
   if (blanked) {
     blanked = false;
@@ -447,8 +482,7 @@ static void handleLine(char *line) {
 
     case 'v':
       reportShown = atoi(arg) != 0;
-      reportedLines = 0xFFFF;  // force one report of the current state
-      reportedLen = 0xFFFF;
+      reportedMark = 0xFFFF;  // force one report of the current state
       dirty = true;
       break;
 
@@ -459,7 +493,8 @@ static void handleLine(char *line) {
 
     case 'c':
       testPattern = false;
-      scrollPx = 0;
+      textDirty = true;
+      scroll8 = 0;
       shownLines = 0;
       committed = "";
       interim = "";
@@ -497,6 +532,7 @@ static void handleLine(char *line) {
     case 'f':
       fontIndex = (uint8_t)atoi(arg);
       applyFont();
+      textDirty = true;  // a different font wraps differently
       dirty = true;
       break;
 
@@ -638,4 +674,20 @@ void loop() {
   if (!testPattern && blanked && millis() - lastDraw >= AR_IDLE_REDRAW_MS) dirty = true;
 
   if (dirty && millis() - lastDraw >= AR_REDRAW_INTERVAL_MS) render();
+
+  // Heartbeat, so a hang shows exactly when it happened and what memory and
+  // the render loop were doing at the time.
+  if (reportShown && millis() - lastBeat >= 1000) {
+    lastBeat = millis();
+    Serial.print(F("hb t="));
+    Serial.print(millis() / 1000);
+    Serial.print(F(" ram="));
+    Serial.print(freeRam());
+    Serial.print(F(" chars="));
+    Serial.print(committed.length() + interim.length());
+    Serial.print(F(" lines="));
+    Serial.print(ringTotal);
+    Serial.print(F(" scroll="));
+    Serial.println(scroll8);
+  }
 }

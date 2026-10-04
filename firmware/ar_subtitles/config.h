@@ -24,13 +24,21 @@
 #define AR_IDLE_SHIFT_MS 20000UL
 #define AR_IDLE_REDRAW_MS 2000UL
 
-// Max redraw rate. Low enough to animate the scroll smoothly, high enough
-// that a frame always finishes before the next one is due.
-#define AR_REDRAW_INTERVAL_MS 25UL
+// Max redraw rate. A frame costs about 12 ms of blocked I2C, so 33 ms keeps
+// the board free two thirds of the time to actually read its serial port.
+// Thirty frames a second is more than enough for a scroll this slow.
+#define AR_REDRAW_INTERVAL_MS 33UL
 
-// Smooth scrolling. New text slides up into place instead of snapping a
-// whole line at a time. Pixels per frame: smaller is smoother and slower.
-#define AR_SCROLL_STEP 2
+// Scrolling speed in pixels per second. Text creeps upward continuously
+// like a teleprompter rather than jumping a line at a time: at 12 px/s an
+// 8-pixel line takes about two thirds of a second to travel its own height.
+// Lower is calmer, higher is more urgent.
+#define AR_SCROLL_SPEED 12
+
+// How hard to catch up when several lines arrive at once. The owed distance
+// divided by this is added to the step, so a burst moves faster without the
+// steady creep becoming a jump. Larger means gentler.
+#define AR_SCROLL_CATCHUP 32
 
 // How much committed (finalized) text to keep. Only the tail is ever
 // visible, so this just needs to cover a few lines of wrap.

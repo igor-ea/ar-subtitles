@@ -7,6 +7,13 @@
 set -euo pipefail
 
 FQBN="${FQBN:-arduino:avr:uno}"
+
+# The AVR core buffers 64 bytes of serial input, which is one whole command.
+# Pushing a frame to the panel blocks for about 12 ms, long enough for the
+# next command to arrive with nowhere to go — the newline is lost, two
+# commands splice together, and the command letter ends up inside the text.
+# 128 bytes costs 64 bytes of RAM and removes the margin problem.
+EXTRA_FLAGS="${EXTRA_FLAGS:--DSERIAL_RX_BUFFER_SIZE=128}"
 SKETCH="$(dirname "$0")/../firmware/ar_subtitles"
 
 PORT="${SERIAL_PORT:-}"
@@ -31,4 +38,6 @@ if [ -n "$HOLDER" ]; then
 fi
 
 echo "flashing $FQBN on $PORT"
-arduino-cli compile -b "$FQBN" -u -p "$PORT" "$SKETCH"
+arduino-cli compile -b "$FQBN" -u -p "$PORT" \
+  --build-property "build.extra_flags=$EXTRA_FLAGS" \
+  "$SKETCH"
