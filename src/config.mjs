@@ -19,6 +19,9 @@ export const config = {
   },
   translate: {
     apiKey: str("ANTHROPIC_API_KEY"),
+    // Only needed for an organization-level key. A workspace-scoped key
+    // carries the workspace itself and needs nothing here.
+    workspaceId: str("ANTHROPIC_WORKSPACE_ID"),
     model: str("TRANSLATE_MODEL", "claude-haiku-4-5"),
     target: str("TARGET_LANGUAGE", "русский"),
     interim: bool("TRANSLATE_INTERIM", false),

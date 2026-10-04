@@ -119,12 +119,25 @@ a terminal by hand.
 | `c` | clear and blank |
 | `b <0-255>` | panel contrast |
 | `f <0-4>` | font index |
+| `s <text>` | standby line, shown while no subtitles are active |
 | `p <0\|1>` | power save off / on |
 | `?` | print status back |
 
 The firmware word-wraps in real glyph widths, never splits a multi-byte
-character, keeps the last few lines, and blanks itself after eight idle
-seconds — burn-in protection, and less distraction when nobody is talking.
+character and keeps the last few lines. Eight idle seconds later it drops to
+the standby screen, so stale subtitles do not sit in your eye line.
+
+Standby shows whatever the host last sent with `s`, which the pipeline keeps
+set to the clock, plus a `!` while speech recognition is disconnected. Since
+that is what the panel displays most of the time, the firmware draws it dim
+and moves it between the four corners every twenty seconds to spread OLED
+wear. If it reads too faint through the optics, raise `AR_IDLE_CONTRAST` in
+`firmware/ar_subtitles/config.h`.
+
+The board also reports its serial receive buffer in the boot banner, and the
+host sizes commands to fit. This matters: an Uno buffers 64 bytes and a
+redraw blocks its loop for over ten milliseconds, so longer commands used to
+be clipped mid-word with no error anywhere.
 
 Fonts on a 128×32 panel:
 
@@ -172,6 +185,14 @@ recognition accuracy. Turn it down in `alsamixer` (F4 for capture).
 
 **Nothing on the panel, but the host looks fine** — `i2cdetect -y 1` should
 show `3c`. Otherwise it is wiring, or a module strapped to 0x3D.
+
+**`the Anthropic account has no credit`** — add credit under Plans & Billing
+in the Console. Until then the pipeline still works: translation failures
+fall back to putting the recognised speech on the panel untranslated, so the
+glasses run as a live transcriber.
+
+**`this API key is organization-level`** — either set
+`ANTHROPIC_WORKSPACE_ID` in `.env`, or issue a workspace-scoped key.
 
 **Italian is transcribed as nonsense** — `STT_LANGUAGE=multi` needs
 `STT_MODEL=nova-3`. For one known language, `nova-2` with `STT_LANGUAGE=it`

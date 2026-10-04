@@ -14,8 +14,12 @@ const systemPrompt = (target) => `Ты — синхронный переводч
 - Если переводить нечего (шум, одно слово-заполнитель), верни пустую строку.`;
 
 export class Translator {
-  constructor({ apiKey, model, target, targetCode = null }) {
-    this.client = new Anthropic(apiKey ? { apiKey } : {});
+  constructor({ apiKey, model, target, targetCode = null, workspaceId = "" }) {
+    this.client = new Anthropic({
+      ...(apiKey ? { apiKey } : {}),
+      // An org-level key has to name the workspace to bill against.
+      ...(workspaceId ? { defaultHeaders: { "anthropic-workspace-id": workspaceId } } : {}),
+    });
     this.model = model;
     this.target = target;
     this.targetCode = targetCode;
@@ -114,6 +118,22 @@ function describe(err) {
   }
   if (err instanceof Anthropic.APIConnectionError) {
     return new Error(`cannot reach the Anthropic API: ${err.message}`);
+  }
+  // Two 400s come up constantly during setup and the raw payload buries the
+  // fix, so name it.
+  if (err instanceof Anthropic.BadRequestError) {
+    const text = String(err.message);
+    if (text.includes("credit balance")) {
+      return new Error(
+        "the Anthropic account has no credit — top it up under Plans & Billing",
+      );
+    }
+    if (text.includes("anthropic-workspace-id")) {
+      return new Error(
+        "this API key is organization-level: set ANTHROPIC_WORKSPACE_ID, " +
+          "or use a workspace-scoped key",
+      );
+    }
   }
   if (err instanceof Anthropic.APIError) {
     return new Error(`Anthropic API error ${err.status ?? "?"}: ${err.message}`);

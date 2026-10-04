@@ -66,6 +66,9 @@ if (!(await glasses.waitForReady())) {
 
 glasses.setFont(font);
 glasses.setContrast(config.panel.contrast);
+glasses.standby(
+  new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+);
 glasses.clear();
 
 let translator = null;
@@ -79,6 +82,7 @@ if (flags.has("--translate")) {
     model: config.translate.model,
     target: config.translate.target,
     targetCode: TARGET_CODE,
+    workspaceId: config.translate.workspaceId,
   });
 }
 

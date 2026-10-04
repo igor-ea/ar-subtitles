@@ -9,6 +9,7 @@
 //   c          clear and blank the panel
 //   b <0-255>  panel contrast
 //   f <0-4>    font index, see config.h
+//   s <text>   standby line, shown when no subtitles are active
 //   p <0|1>    power save off / on
 //   ?          print status back over serial
 //
@@ -67,6 +68,7 @@ static uint16_t ringTotal = 0;
 
 static String committed;  // finalized transcript tail
 static String interim;    // in-flight words, replaced as they firm up
+static String standby;    // what to show when idle; the host pushes the clock
 
 static char rx[AR_RX_BUFFER];
 static uint16_t rxLen = 0;
@@ -151,7 +153,17 @@ static void wrapText(const String &text, uint8_t maxW) {
 static void render() {
   u8g2.clearBuffer();
 
-  if (!blanked) {
+  if (blanked) {
+    // Hop between corners so no run of pixels carries the standby line for
+    // hours on end.
+    if (standby.length()) {
+      const uint8_t slot = (millis() / AR_IDLE_SHIFT_MS) & 0x03;
+      const int16_t w = u8g2.getUTF8Width(standby.c_str());
+      const int16_t x = (slot & 1) ? (PANEL_W - w - 1) : 1;
+      const int16_t y = (slot & 2) ? (PANEL_H - 1) : u8g2.getAscent();
+      u8g2.drawUTF8(x, y, standby.c_str());
+    }
+  } else {
     String full = committed;
     if (interim.length()) {
       if (full.length()) full += ' ';
@@ -178,6 +190,13 @@ static void render() {
   dirty = false;
 }
 
+// Standby is dimmed: it is on screen far longer than any subtitle.
+static void applyContrast() {
+  uint8_t target = contrast;
+  if (blanked && target > AR_IDLE_CONTRAST) target = AR_IDLE_CONTRAST;
+  u8g2.setContrast(target);
+}
+
 static void applyFont() {
   if (fontIndex >= FONT_COUNT) fontIndex = FONT_COUNT - 1;
   u8g2.setFont(FONTS[fontIndex]);
@@ -194,7 +213,10 @@ static void trimHistory() {
 
 static void touch() {
   lastText = millis();
-  blanked = false;
+  if (blanked) {
+    blanked = false;
+    applyContrast();
+  }
   dirty = true;
 }
 
@@ -225,12 +247,18 @@ static void handleLine(char *line) {
       committed = "";
       interim = "";
       blanked = true;
+      applyContrast();
       dirty = true;
+      break;
+
+    case 's':
+      standby = arg;
+      if (blanked) dirty = true;
       break;
 
     case 'b':
       contrast = (uint8_t)atoi(arg);
-      u8g2.setContrast(contrast);
+      applyContrast();
       break;
 
     case 'f':
@@ -299,8 +327,9 @@ void setup() {
 
   u8g2.begin();
   u8g2.setBusClock(400000);
-  u8g2.setContrast(contrast);
   applyFont();
+  standby = F("AR");
+  applyContrast();
 
   committed = F("AR субтитры готовы");
   touch();
@@ -320,8 +349,12 @@ void loop() {
 
   if (!blanked && millis() - lastText > AR_IDLE_BLANK_MS) {
     blanked = true;
+    applyContrast();
     dirty = true;
   }
+
+  // The standby line moves on a timer, so idle still needs the odd redraw.
+  if (blanked && millis() - lastDraw >= AR_IDLE_REDRAW_MS) dirty = true;
 
   if (dirty && millis() - lastDraw >= AR_REDRAW_INTERVAL_MS) render();
 }

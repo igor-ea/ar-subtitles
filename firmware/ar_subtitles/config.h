@@ -7,9 +7,20 @@
 // Serial speed. Must match SERIAL_BAUD in the host app (.env).
 #define AR_BAUD 115200
 
-// Idle timeout: blank the panel after this many ms with no new text.
-// OLED burn-in protection + less distraction when nobody is talking.
+// Idle timeout: drop to the standby screen after this many ms with no new
+// text, so stale subtitles do not sit in the eye line.
 #define AR_IDLE_BLANK_MS 8000UL
+
+// Standby screen. Shows a short line the host keeps fresh (the clock), so
+// the display proves it is alive instead of going black.
+//
+// Two concessions to OLED burn-in, since this is what the panel shows most
+// of the time: it is drawn dim, and it hops between the four corners.
+// Dim, but the birdbath optics only pass about 43% of the panel to the eye,
+// so too low reads as a dead display. Raise toward 255 if it is still faint.
+#define AR_IDLE_CONTRAST 120
+#define AR_IDLE_SHIFT_MS 20000UL
+#define AR_IDLE_REDRAW_MS 2000UL
 
 // Max redraw rate. Subtitles arrive faster than the eye needs.
 #define AR_REDRAW_INTERVAL_MS 50UL

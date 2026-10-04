@@ -263,6 +263,17 @@ export class Glasses extends EventEmitter {
     });
   }
 
+  /**
+   * The standby line, shown whenever no subtitles are active. The host keeps
+   * it fresh so a quiet panel still proves the link is alive.
+   */
+  standby(text) {
+    const clean = sanitize(text);
+    if (!clean) return;
+    this.queue = this.queue.filter((line) => !line.startsWith("s "));
+    this.#enqueue(`s ${tailWords(clean, this.payloadLimit)}`);
+  }
+
   clear() {
     // Pending text is about to be irrelevant.
     this.queue = this.queue.filter((line) => !/^[ti] /.test(line));
@@ -292,6 +303,7 @@ export class NullGlasses extends EventEmitter {
   open() { return "(no serial)"; }
   waitForReady() { return Promise.resolve(true); }
   flush() { return Promise.resolve(); }
+  standby() {}
   final() {}
   interim() {}
   clear() {}

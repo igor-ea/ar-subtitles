@@ -7,7 +7,8 @@ export function openMic({ device = "default", rate = 16000 } = {}) {
   const proc = spawn(
     "arecord",
     [
-      "-q",
+      // No -q: it suppresses the reason a capture failed, which is the one
+      // thing worth knowing when the meter stays empty.
       "-D", device,
       "-t", "raw",
       "-f", "S16_LE",
@@ -17,9 +18,15 @@ export function openMic({ device = "default", rate = 16000 } = {}) {
     { stdio: ["ignore", "pipe", "pipe"] },
   );
 
+  // arecord announces the format on stderr before any audio; that line is
+  // noise, anything else is a real complaint.
   let stderr = "";
   proc.stderr.on("data", (c) => {
-    stderr += c.toString();
+    for (const line of c.toString().split("\n")) {
+      if (line.trim() && !line.startsWith("Recording raw data")) {
+        stderr += `${line}\n`;
+      }
+    }
     if (stderr.length > 4000) stderr = stderr.slice(-4000);
   });
 
@@ -32,14 +39,22 @@ export function openMic({ device = "default", rate = 16000 } = {}) {
     process.exitCode = 1;
   });
 
-  proc.on("exit", (code) => {
-    if (code) {
-      console.error(`arecord exited with ${code}`);
-      if (stderr.trim()) console.error(stderr.trim());
-    }
+  // arecord quitting at all means the capture is over, so say so either
+  // way; a silent exit 0 looks like the microphone simply went quiet.
+  proc.on("exit", (code, signal) => {
+    if (stopped) return;
+    console.error(`arecord stopped unexpectedly (code ${code}, signal ${signal})`);
+    if (stderr.trim()) console.error(stderr.trim());
   });
 
-  return { audio: proc.stdout, stop: () => proc.kill("SIGTERM") };
+  let stopped = false;
+  return {
+    audio: proc.stdout,
+    stop: () => {
+      stopped = true;
+      proc.kill("SIGTERM");
+    },
+  };
 }
 
 // Peak amplitude of a PCM16 chunk, 0..1. Drives the level meter so a dead

@@ -64,6 +64,25 @@ glasses.setFont(font);
 glasses.setContrast(config.panel.contrast);
 glasses.clear();
 
+// --- Standby screen ------------------------------------------------------
+// A dark panel gives no sign of whether anything is running, so the idle
+// screen carries the clock. The firmware dims it and walks it around the
+// corners to spare the OLED.
+
+let sttLive = false;
+
+function pushStandby() {
+  const time = new Date().toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  // The marker is the only hint available once the panel is on your face.
+  glasses.standby(sttLive ? time : `${time} !`);
+}
+
+pushStandby();
+const standbyTimer = setInterval(pushStandby, 30000);
+
 // --- Translation ----------------------------------------------------------
 
 const translator = new Translator({
@@ -71,6 +90,7 @@ const translator = new Translator({
   model: config.translate.model,
   target: config.translate.target,
   targetCode: TARGET_CODE,
+  workspaceId: config.translate.workspaceId,
 });
 
 let committed = "";
@@ -96,13 +116,19 @@ const stt = new SpeechToText({
   rate: config.audio.rate,
 });
 
-stt.on("open", () =>
+stt.on("open", () => {
+  sttLive = true;
+  pushStandby();
   screen.setStatus(
     `listening · ${config.stt.model}/${config.stt.language} → ${config.translate.model}`,
-  ),
-);
+  );
+});
 
-stt.on("close", (code) => screen.setStatus(`stt disconnected (${code}), retrying…`));
+stt.on("close", (code) => {
+  sttLive = false;
+  pushStandby();
+  screen.setStatus(`stt disconnected (${code}), retrying…`);
+});
 
 stt.on("error", (err) => {
   screen.log(`stt: ${err.message}`);
@@ -200,6 +226,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
 
+  clearInterval(standbyTimer);
   mic.stop();
   await stt.close();
   glasses.clear();
