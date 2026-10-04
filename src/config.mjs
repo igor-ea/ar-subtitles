@@ -27,6 +27,10 @@ export const config = {
     // "off" skips translation and shows the recognised speech as spoken.
     backend: str("TRANSLATE_BACKEND", "claude-code"),
     claudeCodeModel: str("CLAUDE_CODE_MODEL", "opus"),
+    // Local Ollama: no network hop, no bill. TranslateGemma is built for
+    // translation rather than general chat.
+    ollamaUrl: str("OLLAMA_URL", "http://127.0.0.1:11434"),
+    ollamaModel: str("OLLAMA_MODEL", "translategemma:4b"),
     claudeCodeEffort: str("CLAUDE_CODE_EFFORT", "low"),
     apiKey: str("ANTHROPIC_API_KEY"),
     // Only needed for an organization-level key. A workspace-scoped key

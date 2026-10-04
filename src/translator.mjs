@@ -1,6 +1,7 @@
 import { config, TARGET_CODE } from "./config.mjs";
 import { Translator } from "./translate.mjs";
 import { ClaudeCodeTranslator } from "./translate-claude-code.mjs";
+import { OllamaTranslator } from "./translate-ollama.mjs";
 
 /**
  * No translation at all: recognised speech goes to the panel as spoken.
@@ -31,6 +32,16 @@ class PassthroughTranslator {
 export function createTranslator() {
   if (isOff()) return new PassthroughTranslator();
 
+  if (config.translate.backend === "ollama") {
+    return new OllamaTranslator({
+      url: config.translate.ollamaUrl,
+      model: config.translate.ollamaModel,
+      target: config.translate.target,
+      targetCode: TARGET_CODE,
+      defaultSource: config.stt.language === "multi" ? "it" : config.stt.language,
+    });
+  }
+
   if (config.translate.backend === "claude-code") {
     return new ClaudeCodeTranslator({
       model: config.translate.claudeCodeModel,
@@ -59,6 +70,7 @@ export function isOff() {
 export function describeTranslator() {
   const t = config.translate;
   if (isOff()) return "off — transcription only";
+  if (t.backend === "ollama") return `ollama / ${t.ollamaModel} (local)`;
   return t.backend === "claude-code"
     ? `claude code / ${t.claudeCodeModel} (effort ${t.claudeCodeEffort})`
     : t.model;
@@ -68,12 +80,14 @@ export function describeTranslator() {
 export function translatorBadge() {
   const t = config.translate;
   if (isOff()) return "raw";
+  if (t.backend === "ollama") return "local";
   return t.backend === "claude-code" ? t.claudeCodeModel : "api";
 }
 
 /** What the backend still needs before it can run. */
 export function checkTranslator() {
   if (isOff()) return null;
+  if (config.translate.backend === "ollama") return null;
   if (config.translate.backend === "claude-code") return null;
   if (config.translate.apiKey || process.env.ANTHROPIC_AUTH_TOKEN) return null;
   return (

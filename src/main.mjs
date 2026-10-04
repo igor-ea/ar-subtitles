@@ -247,10 +247,33 @@ stt.on("final", ({ text, language, forced }) => {
 
 async function handleFinal(text, language) {
   const started = Date.now();
+
+  // A backend that streams hands over words as they are generated, so the
+  // first of them reaches the panel without waiting for the sentence to
+  // finish. Only whole words are forwarded: the pacer splits on spaces and
+  // half a word would be released as if it were one.
+  let streamed = "";
+  let partial = "";
+  const onDelta =
+    paced && translator.streams
+      ? (delta) => {
+          partial += delta;
+          const cut = partial.lastIndexOf(" ");
+          if (cut <= 0) return;
+          const ready = partial.slice(0, cut).trim();
+          partial = partial.slice(cut + 1);
+          if (!ready) return;
+          streamed += `${streamed ? " " : ""}${ready}`;
+          pacer.push(ready);
+          log.event("stream", ready, `${Date.now() - started}ms`);
+        }
+      : null;
+
   try {
     const { text: translated, skipped } = await translator.translate(text, {
       language,
       remember: true,
+      onDelta,
     });
     log.event(
       skipped ? "skip" : "translate",
@@ -259,11 +282,17 @@ async function handleFinal(text, language) {
     );
     const out = translated || (skipped ? text : "");
     if (!out) return;
-    if (paced) {
+    if (!paced) {
+      show(out);
+    } else if (streamed) {
+      // Most of it already went out as it was generated; release only the
+      // tail that the word boundary held back.
+      const tail = partial.trim();
+      if (tail) pacer.push(tail);
+      log.event("queue", "", `streamed, tail ${[...tail].length} chars`);
+    } else {
       pacer.push(out);
       log.event("queue", "", `+${[...out].length} chars, backlog ${pacer.backlog}`);
-    } else {
-      show(out);
     }
     screen.log(`${language ?? "??"}: ${text}\n→ ${out}`);
   } catch (err) {

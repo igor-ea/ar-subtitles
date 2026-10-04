@@ -140,6 +140,21 @@ if a window passes 80%.
 `claude-haiku-4-5`. Cheaper and quicker per phrase; the right choice once
 the account has credit.
 
+**`ollama`** runs a local model. Nothing leaves the machine, nothing is
+billed, and there is no network round trip, which is most of what the hosted
+backends spend their time on.
+
+```bash
+sudo systemctl start ollama
+ollama pull translategemma:4b
+```
+
+Use a model built for translation. TranslateGemma covers 55 languages
+including Italian and Russian. A general chat model of the same size is not
+a substitute — `llama3.2:3b`, measured on this machine, rendered "three in
+the afternoon" as "тридцать часов после полудня" and left whole English
+phrases untranslated, because Russian is not one of its supported languages.
+
 **`off`**, or `npm start -- --no-translate`, skips translation entirely and
 puts the recognised speech on the panel as spoken. The only delay left is
 recognition settling a phrase, which is the way to judge how the rest of the
