@@ -157,6 +157,13 @@ phrase settles. That part is free.
 **`cannot open /dev/ttyUSB0: EACCES`** — `sudo usermod -aG dialout $USER`,
 then log out and back in.
 
+**`N serial devices present, refusing to guess`** — this machine has more
+than one microcontroller attached and one of them may well be the 3D printer
+board, so nothing is written until `SERIAL_PORT` names the right one.
+`npm run ports` lists the candidates; `arduino-cli board list` adds whatever
+the USB descriptors reveal. CH340 adapters report no model, so an Uno and a
+Nano clone look identical from the host — check the silkscreen.
+
 **The mic meter is pinned at full** — capture gain is too high, which hurts
 recognition accuracy. Turn it down in `alsamixer` (F4 for capture).
 

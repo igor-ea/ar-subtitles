@@ -7,26 +7,45 @@ import { EventEmitter } from "node:events";
 // about 80 characters — already more than the panel can show at once.
 const MAX_PAYLOAD = 160;
 
-/** Serial ports that look like a plugged-in board. */
+/**
+ * Serial ports that look like a plugged-in board, one entry per physical
+ * device. A board shows up both as /dev/ttyUSB0 and under
+ * /dev/serial/by-id, so entries are keyed by the resolved device and the
+ * stable by-id name wins — it survives a replug.
+ */
 export function listPorts() {
-  const found = [];
+  const byDevice = new Map();
+
+  const add = (path, label) => {
+    let device = path;
+    try {
+      device = fs.realpathSync(path);
+    } catch {
+      // not a symlink, or vanished between readdir and here
+    }
+    const seen = byDevice.get(device);
+    const stable = path.includes("/by-id/");
+    if (!seen || (stable && !seen.path.includes("/by-id/"))) {
+      byDevice.set(device, { path, device, label });
+    }
+  };
+
   try {
     for (const name of fs.readdirSync("/dev/serial/by-id")) {
-      found.push({ path: `/dev/serial/by-id/${name}`, label: name });
+      add(`/dev/serial/by-id/${name}`, name);
     }
   } catch {
     // no /dev/serial/by-id on this box, fall through to raw tty names
   }
   try {
     for (const name of fs.readdirSync("/dev")) {
-      if (/^tty(USB|ACM)[0-9]+$/.test(name)) {
-        found.push({ path: `/dev/${name}`, label: name });
-      }
+      if (/^tty(USB|ACM)[0-9]+$/.test(name)) add(`/dev/${name}`, name);
     }
   } catch {
     // nothing to scan
   }
-  return found;
+
+  return [...byDevice.values()];
 }
 
 /**
@@ -45,11 +64,24 @@ export class Glasses extends EventEmitter {
   }
 
   open() {
-    const path = this.port ?? listPorts()[0]?.path;
+    let path = this.port;
     if (!path) {
-      throw new Error(
-        "no serial port found — plug the board in, or set SERIAL_PORT",
-      );
+      const ports = listPorts();
+      if (!ports.length) {
+        throw new Error(
+          "no serial port found — plug the board in, or set SERIAL_PORT",
+        );
+      }
+      // Other microcontrollers live on this machine too — a 3D printer board,
+      // for one. Writing subtitles into the wrong MCU is not worth a guess.
+      if (ports.length > 1) {
+        const list = ports.map((p) => `  ${p.path}`).join("\n");
+        throw new Error(
+          `${ports.length} serial devices present, refusing to guess.\n` +
+            `Set SERIAL_PORT (or pass --port) to one of:\n${list}`,
+        );
+      }
+      path = ports[0].path;
     }
 
     // Opening the tty resets most boards, so configure the line first and
