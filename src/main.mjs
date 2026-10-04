@@ -56,6 +56,10 @@ if (args.noSerial) {
 glasses.on?.("line", (line) => screen.log(`board: ${line}`));
 glasses.on?.("error", (err) => screen.log(`serial: ${err.message}`));
 
+if (!(await glasses.waitForReady())) {
+  screen.log("board did not answer — carrying on, the panel keeps its settings");
+}
+
 glasses.setFont(font);
 glasses.setContrast(config.panel.contrast);
 glasses.clear();
@@ -199,6 +203,7 @@ async function shutdown() {
   mic.stop();
   await stt.close();
   glasses.clear();
+  await glasses.flush();   // commands are queued; do not drop them on close
   glasses.close();
   screen.finish();
 

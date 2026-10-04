@@ -2,10 +2,19 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-// Keep each command well under the firmware's receive buffer, which is only
-// 192 bytes on an Uno. Cyrillic is two bytes a character, so 160 bytes is
-// about 80 characters — already more than the panel can show at once.
-const MAX_PAYLOAD = 160;
+// A command has to fit the board's serial receive buffer whole. An AVR
+// buffers only 64 bytes and a redraw blocks its loop for over ten
+// milliseconds, so anything longer is silently clipped mid-word. The board
+// reports its real capacity on boot; until then assume the small one.
+const DEFAULT_PAYLOAD = 48;
+
+// Headroom subtracted from the reported buffer, covering the command prefix
+// and whatever is still draining from the previous line.
+const PAYLOAD_MARGIN = 16;
+
+// Breathing room after each command so the board can finish a redraw before
+// the next one lands.
+const SETTLE_MS = 20;
 
 /**
  * Serial ports that look like a plugged-in board, one entry per physical
@@ -61,6 +70,9 @@ export class Glasses extends EventEmitter {
     this.baud = baud;
     this.fd = null;
     this.rxBuffer = "";
+    this.payloadLimit = DEFAULT_PAYLOAD;
+    this.queue = [];
+    this.draining = false;
   }
 
   open() {
@@ -98,7 +110,10 @@ export class Glasses extends EventEmitter {
     }
 
     try {
-      this.fd = fs.openSync(path, "r+");
+      // O_NONBLOCK matters on close: a read left outstanding on a blocking
+      // tty makes closeSync hang, which would wedge Ctrl+C. Non-blocking
+      // reads return EAGAIN instead, and the read loop retries.
+      this.fd = fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
     } catch (err) {
       const hint =
         err.code === "EACCES"
@@ -131,7 +146,10 @@ export class Glasses extends EventEmitter {
           while ((nl = this.rxBuffer.indexOf("\n")) >= 0) {
             const line = this.rxBuffer.slice(0, nl).trim();
             this.rxBuffer = this.rxBuffer.slice(nl + 1);
-            if (line) this.emit("line", line);
+            if (line) {
+              this.#learnCapacity(line);
+              this.emit("line", line);
+            }
           }
         }
         setImmediate(tick);
@@ -140,38 +158,131 @@ export class Glasses extends EventEmitter {
     tick();
   }
 
-  #write(line) {
+  // The board announces its serial buffer in the boot banner and in every
+  // status reply, so commands get sized to the hardware actually present
+  // instead of the cautious default.
+  #learnCapacity(line) {
+    const match = /\brx=(\d+)\b/.exec(line);
+    if (!match) return;
+    const capacity = Number.parseInt(match[1], 10);
+    if (!Number.isFinite(capacity) || capacity < 32) return;
+    this.payloadLimit = Math.max(24, capacity - PAYLOAD_MARGIN);
+  }
+
+  /**
+   * Commands leave one at a time, with a pause long enough for the board to
+   * clear the line and redraw. Writing them back to back overruns a 64-byte
+   * AVR buffer while it is busy pushing pixels over I2C.
+   */
+  #enqueue(line) {
+    this.queue.push(line);
+    if (!this.draining) this.#drain();
+  }
+
+  async #drain() {
+    this.draining = true;
+    while (this.queue.length && this.fd !== null) {
+      const line = this.queue.shift();
+      this.#writeNow(line);
+      await sleep(this.#pacing(line));
+    }
+    this.draining = false;
+  }
+
+  // 8N1 is ten bits on the wire per byte.
+  #pacing(line) {
+    const wireMs = ((Buffer.byteLength(line, "utf8") + 1) * 10 * 1000) / this.baud;
+    return Math.ceil(wireMs) + SETTLE_MS;
+  }
+
+  // A non-blocking fd can accept a partial write, or refuse one outright
+  // when the kernel tty buffer is full. It drains at 115200 baud, so a
+  // retry or two is always enough in practice.
+  #writeNow(line) {
     if (this.fd === null) return;
-    try {
-      fs.writeSync(this.fd, `${line}\n`);
-    } catch (err) {
-      this.emit("error", err);
+    const buf = Buffer.from(`${line}\n`, "utf8");
+    let written = 0;
+    let retries = 0;
+    while (written < buf.length) {
+      try {
+        written += fs.writeSync(this.fd, buf, written, buf.length - written);
+      } catch (err) {
+        if (err.code === "EAGAIN" && retries++ < 200) continue;
+        this.emit("error", err);
+        return;
+      }
     }
   }
 
   /** Finalized text. Long phrases become several appends. */
   final(text) {
-    for (const part of chunkWords(sanitize(text), MAX_PAYLOAD)) {
-      this.#write(`t ${part}`);
+    for (const part of chunkWords(sanitize(text), this.payloadLimit)) {
+      this.#enqueue(`t ${part}`);
     }
   }
 
-  /** In-progress text. Only the tail matters, so keep that and drop the head. */
+  /**
+   * In-progress text. Only the tail matters, so keep that and drop the head,
+   * and discard any interim still waiting in the queue — it is already out
+   * of date.
+   */
   interim(text) {
     const clean = sanitize(text);
     if (!clean) return;
-    this.#write(`i ${tailWords(clean, MAX_PAYLOAD)}`);
+    this.queue = this.queue.filter((line) => !line.startsWith("i "));
+    this.#enqueue(`i ${tailWords(clean, this.payloadLimit)}`);
   }
 
-  clear() { this.#write("c"); }
-  setFont(index) { this.#write(`f ${index}`); }
-  setContrast(value) { this.#write(`b ${value}`); }
-  status() { this.#write("?"); }
+  /**
+   * Wait until the board is listening.
+   *
+   * Opening the port drops DTR, which resets most boards, and the bootloader
+   * swallows anything sent during the second or so that follows. Without
+   * this the opening font and contrast commands are simply lost.
+   *
+   * Accepts the boot banner, or a status reply for a board that did not
+   * reset. Resolves false on timeout, which is not fatal: the caller can
+   * carry on and the panel just keeps its previous settings.
+   */
+  waitForReady(timeoutMs = 5000) {
+    if (this.fd === null) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (value) => {
+        clearTimeout(timer);
+        clearInterval(prod);
+        this.off("line", onLine);
+        resolve(value);
+      };
+      const onLine = (line) => {
+        if (line.startsWith("ready") || line.startsWith("ok ")) done(true);
+      };
+      const timer = setTimeout(() => done(false), timeoutMs);
+      // Prod it, in case it was already running and will never say "ready".
+      const prod = setInterval(() => this.status(), 400);
+      this.on("line", onLine);
+    });
+  }
+
+  clear() {
+    // Pending text is about to be irrelevant.
+    this.queue = this.queue.filter((line) => !/^[ti] /.test(line));
+    this.#enqueue("c");
+  }
+
+  setFont(index) { this.#enqueue(`f ${index}`); }
+  setContrast(value) { this.#enqueue(`b ${value}`); }
+  status() { this.#enqueue("?"); }
+
+  /** Resolves once every queued command has gone out. */
+  async flush() {
+    while (this.draining && this.fd !== null) await sleep(5);
+  }
 
   close() {
     if (this.fd === null) return;
     const fd = this.fd;
     this.fd = null;
+    this.queue = [];
     try { fs.closeSync(fd); } catch { /* already gone */ }
   }
 }
@@ -179,6 +290,8 @@ export class Glasses extends EventEmitter {
 /** Stand-in for when no board is connected — everything still runs. */
 export class NullGlasses extends EventEmitter {
   open() { return "(no serial)"; }
+  waitForReady() { return Promise.resolve(true); }
+  flush() { return Promise.resolve(); }
   final() {}
   interim() {}
   clear() {}
@@ -197,6 +310,8 @@ function sanitize(text) {
   }
   return out.replace(/\s+/g, " ").trim();
 }
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const bytes = (s) => Buffer.byteLength(s, "utf8");
 

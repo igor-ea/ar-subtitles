@@ -60,6 +60,10 @@ if (flags.has("--no-serial")) {
 
 glasses.on?.("line", (line) => screen.log(`board: ${line}`));
 
+if (!(await glasses.waitForReady())) {
+  screen.log("board did not answer — carrying on, the panel keeps its settings");
+}
+
 glasses.setFont(font);
 glasses.setContrast(config.panel.contrast);
 glasses.clear();
@@ -104,6 +108,7 @@ for (const phrase of phrases) {
 screen.setStatus("done — the panel blanks itself after a few idle seconds");
 screen.render();
 screen.finish();
+await glasses.flush();
 glasses.close();
 
 function sleep(ms) {

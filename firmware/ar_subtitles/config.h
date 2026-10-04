@@ -31,6 +31,10 @@
 // Changeable at runtime with the `f` command (0..4).
 #define AR_DEFAULT_FONT 1
 
+// I2C address of the panel. 0x3C on every SSD1306 module seen so far;
+// a few are strapped to 0x3D.
+#define AR_I2C_ADDR 0x3C
+
 // --- I2C pins ------------------------------------------------------------
 // Left undefined, U8g2 uses the board's default Wire pins:
 //   Uno/Nano A4=SDA A5=SCL | ESP32 21/22 | ESP32-S3 varies by board.

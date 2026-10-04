@@ -12,6 +12,12 @@
 //   p <0|1>    power save off / on
 //   ?          print status back over serial
 //
+// On boot it reports whether the panel actually answered on the I2C bus,
+// so a dark display can be told apart from a miswired one, and how big its
+// serial receive buffer is, so the host can size commands to fit. An AVR
+// only buffers 64 bytes, and a redraw blocks the loop long enough to
+// overrun that mid-command.
+//
 // Everything is UTF-8. Wrapping never splits a multi-byte character.
 // ---------------------------------------------------------------------------
 
@@ -43,6 +49,14 @@ static const uint8_t *const FONTS[] = {
 #endif
 static const uint8_t FONT_COUNT = sizeof(FONTS) / sizeof(FONTS[0]);
 
+// Whatever HardwareSerial buffers for us. The AVR core exposes the macro;
+// the ESP32 core rings 256 bytes by default.
+#if defined(SERIAL_RX_BUFFER_SIZE)
+  #define AR_RX_CAPACITY SERIAL_RX_BUFFER_SIZE
+#else
+  #define AR_RX_CAPACITY 256
+#endif
+
 static const uint8_t PANEL_W = 128;
 static const uint8_t PANEL_H = 32;
 static const uint8_t MAX_LINES = 6;  // tallest font that still fits 5 rows
@@ -57,6 +71,7 @@ static String interim;    // in-flight words, replaced as they firm up
 static char rx[AR_RX_BUFFER];
 static uint16_t rxLen = 0;
 
+static bool panelPresent = false;
 static uint8_t fontIndex = AR_DEFAULT_FONT;
 static uint8_t contrast = 255;
 static bool blanked = true;
@@ -229,12 +244,16 @@ static void handleLine(char *line) {
       break;
 
     case '?':
-      Serial.print(F("ok font="));
+      Serial.print(F("ok panel="));
+      Serial.print(panelPresent ? 1 : 0);
+      Serial.print(F(" font="));
       Serial.print(fontIndex);
       Serial.print(F(" contrast="));
       Serial.print(contrast);
       Serial.print(F(" blanked="));
       Serial.print(blanked ? 1 : 0);
+      Serial.print(F(" rx="));
+      Serial.print((unsigned)AR_RX_CAPACITY);
       Serial.print(F(" chars="));
       Serial.println(committed.length() + interim.length());
       break;
@@ -268,6 +287,16 @@ static void pumpSerial() {
 void setup() {
   Serial.begin(AR_BAUD);
 
+  // Probe the bus before handing it to U8g2: begin() always reports success,
+  // so an unplugged panel would otherwise look identical to a working one.
+#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
+  Wire.begin(AR_I2C_SDA, AR_I2C_SCL);
+#else
+  Wire.begin();
+#endif
+  Wire.beginTransmission(AR_I2C_ADDR);
+  panelPresent = (Wire.endTransmission() == 0);
+
   u8g2.begin();
   u8g2.setBusClock(400000);
   u8g2.setContrast(contrast);
@@ -277,7 +306,13 @@ void setup() {
   touch();
   render();
 
-  Serial.println(F("ready"));
+  Serial.print(F("ready panel="));
+  Serial.print(panelPresent ? 1 : 0);
+  Serial.print(F(" rx="));
+  Serial.println((unsigned)AR_RX_CAPACITY);
+  if (!panelPresent) {
+    Serial.println(F("warn no ACK on I2C, check wiring and address"));
+  }
 }
 
 void loop() {
