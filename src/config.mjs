@@ -27,7 +27,7 @@ export const config = {
     interim: bool("TRANSLATE_INTERIM", false),
     interimThrottleMs: num("INTERIM_THROTTLE_MS", 900),
   },
-  showSourceInterim: bool("SHOW_SOURCE_INTERIM", true),
+  showSourceInterim: bool("SHOW_SOURCE_INTERIM", false),
   audio: {
     device: str("AUDIO_DEVICE", "default"),
     rate: 16000,

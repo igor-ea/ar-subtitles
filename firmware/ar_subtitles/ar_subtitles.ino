@@ -60,7 +60,7 @@ static const uint8_t FONT_COUNT = sizeof(FONTS) / sizeof(FONTS[0]);
 
 static const uint8_t PANEL_W = 128;
 static const uint8_t PANEL_H = 32;
-static const uint8_t MAX_LINES = 6;  // tallest font that still fits 5 rows
+static const uint8_t MAX_LINES = 5;  // 4x6 is the smallest font: 32/6 rows
 
 // Wrapped output. A ring, because only the last few lines are ever drawn.
 static String ring[MAX_LINES];
@@ -94,6 +94,22 @@ static uint8_t utf8Len(uint8_t c) {
 }
 
 static bool isContinuation(uint8_t c) { return (c & 0xC0) == 0x80; }
+
+// --- Free memory ----------------------------------------------------------
+// String operations fail silently when the heap runs dry, so the headroom is
+// worth reporting.
+#if defined(__AVR__)
+extern char *__brkval;
+extern char __heap_start;
+static int freeRam() {
+  char top;
+  return __brkval ? &top - __brkval : &top - &__heap_start;
+}
+#elif defined(ESP32) || defined(ESP8266)
+static int freeRam() { return (int)ESP.getFreeHeap(); }
+#else
+static int freeRam() { return -1; }
+#endif
 
 // --- Line ring -------------------------------------------------------------
 
@@ -178,7 +194,12 @@ static void render() {
 
     const uint16_t have = ringTotal < visible ? ringTotal : visible;
     const uint16_t first = ringTotal - have;
-    int16_t y = u8g2.getAscent();
+
+    // Bottom-aligned: the newest line always sits on the bottom row and
+    // older ones climb out of the top. Growing downward from the top
+    // instead makes short phrases hang in mid-air and jump when the panel
+    // finally fills.
+    int16_t y = (int16_t)(PANEL_H - 1) - (int16_t)pitch * (int16_t)(have - 1);
     for (uint16_t k = 0; k < have; k++) {
       u8g2.drawUTF8(0, y, ring[(first + k) % MAX_LINES].c_str());
       y += pitch;
@@ -204,11 +225,15 @@ static void applyFont() {
 }
 
 // Keep only the tail of the transcript, cutting on a character boundary.
+//
+// remove() shifts in place. substring() would allocate a second buffer as
+// large as the text already held, which an Uno cannot spare — the String
+// then silently came back empty and the whole transcript vanished.
 static void trimHistory() {
   if (committed.length() <= AR_HISTORY_CHARS) return;
   uint16_t cut = committed.length() - AR_HISTORY_CHARS;
   while (cut < committed.length() && isContinuation((uint8_t)committed[cut])) cut++;
-  committed = committed.substring(cut);
+  committed.remove(0, cut);
 }
 
 static void touch() {
@@ -283,7 +308,9 @@ static void handleLine(char *line) {
       Serial.print(F(" rx="));
       Serial.print((unsigned)AR_RX_CAPACITY);
       Serial.print(F(" chars="));
-      Serial.println(committed.length() + interim.length());
+      Serial.print(committed.length() + interim.length());
+      Serial.print(F(" ram="));
+      Serial.println(freeRam());
       break;
 
     default:
@@ -328,6 +355,9 @@ void setup() {
   u8g2.begin();
   u8g2.setBusClock(400000);
   applyFont();
+  // Reserve now, before the wrap buffers fragment the heap: a String that
+  // never has to grow can never fail to grow.
+  committed.reserve(AR_HISTORY_CHARS + 8);
   standby = F("AR");
   applyContrast();
 

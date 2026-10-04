@@ -9,7 +9,8 @@
 
 // Idle timeout: drop to the standby screen after this many ms with no new
 // text, so stale subtitles do not sit in the eye line.
-#define AR_IDLE_BLANK_MS 8000UL
+// Long enough to finish reading the last phrase on screen.
+#define AR_IDLE_BLANK_MS 20000UL
 
 // Standby screen. Shows a short line the host keeps fresh (the clock), so
 // the display proves it is alive instead of going black.
@@ -57,9 +58,15 @@
 // An Uno/Nano has 2 KB of SRAM and the 128x32 frame buffer already takes
 // 512 B of it. Shrink the text buffers so String churn cannot exhaust the
 // heap mid-sentence.
+// Filling all four rows with Cyrillic needs about 200 bytes of history, and
+// an Uno cannot reach that: the wrap buffers take the rest of its 2 KB and
+// String growth then fails silently. 120 bytes is what fits, which is
+// roughly two and a half rows. An ESP32 has no such limit and fills the
+// panel. The receive buffer is sized from the 64-byte serial buffer the
+// host writes into, so 96 is already generous.
 #if defined(__AVR__)
   #undef AR_HISTORY_CHARS
   #define AR_HISTORY_CHARS 120
   #undef AR_RX_BUFFER
-  #define AR_RX_BUFFER 192
+  #define AR_RX_BUFFER 96
 #endif

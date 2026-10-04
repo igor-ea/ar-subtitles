@@ -137,7 +137,9 @@ export class Glasses extends EventEmitter {
         if (this.fd === null) return;
         if (err) {
           if (err.code !== "EAGAIN") this.emit("error", err);
-          setTimeout(tick, 50);
+          // A longer gap here loses the head of replies. The syscall is
+          // cheap and the board sends almost nothing, so poll tightly.
+          setTimeout(tick, 2);
           return;
         }
         if (count > 0) {
@@ -147,8 +149,16 @@ export class Glasses extends EventEmitter {
             const line = this.rxBuffer.slice(0, nl).trim();
             this.rxBuffer = this.rxBuffer.slice(nl + 1);
             if (line) {
-              this.#learnCapacity(line);
-              this.emit("line", line);
+              // Reading a tty through fs.read occasionally drops the head of
+              // a line, so a message is only trusted once it starts with
+              // something the firmware actually says. Fragments would
+              // otherwise poison the capacity probe and clutter the log.
+              if (/^(ready|ok |warn)/.test(line)) {
+                this.#learnCapacity(line);
+                this.emit("line", line);
+              } else {
+                this.emit("garbled", line);
+              }
             }
           }
         }
@@ -251,6 +261,9 @@ export class Glasses extends EventEmitter {
         clearTimeout(timer);
         clearInterval(prod);
         this.off("line", onLine);
+        // Probes still queued would arrive as a burst of replies the board
+        // cannot interleave cleanly.
+        this.queue = this.queue.filter((line) => line !== "?");
         resolve(value);
       };
       const onLine = (line) => {
@@ -258,7 +271,9 @@ export class Glasses extends EventEmitter {
       };
       const timer = setTimeout(() => done(false), timeoutMs);
       // Prod it, in case it was already running and will never say "ready".
-      const prod = setInterval(() => this.status(), 400);
+      const prod = setInterval(() => {
+        if (!this.queue.includes("?")) this.status();
+      }, 600);
       this.on("line", onLine);
     });
   }

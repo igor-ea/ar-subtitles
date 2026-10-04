@@ -138,8 +138,10 @@ stt.on("error", (err) => {
 stt.on("interim", ({ text }) => {
   if (config.translate.interim) {
     maybeTranslateInterim(text);
-  } else if (config.showSourceInterim) {
-    // Untranslated, but it costs nothing and proves the mic is live.
+  } else if (config.showSourceInterim && text.split(" ").length >= 2) {
+    // Untranslated, but it costs nothing and proves the mic is live. A
+    // single word is withheld: recognition revises those constantly and the
+    // panel just flickers.
     screen.setText({ interim: text });
     glasses.interim(text);
   }

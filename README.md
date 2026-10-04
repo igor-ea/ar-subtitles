@@ -123,9 +123,11 @@ a terminal by hand.
 | `p <0\|1>` | power save off / on |
 | `?` | print status back |
 
-The firmware word-wraps in real glyph widths, never splits a multi-byte
-character and keeps the last few lines. Eight idle seconds later it drops to
-the standby screen, so stale subtitles do not sit in your eye line.
+The firmware word-wraps in real glyph widths and never splits a multi-byte
+character. Text is bottom-aligned: a new phrase lands on the bottom row and
+older lines climb out of the top, so the panel reads as a feed rather than
+redrawing in place. Twenty idle seconds later it drops to the standby
+screen, so stale subtitles do not sit in your eye line.
 
 Standby shows whatever the host last sent with `s`, which the pipeline keeps
 set to the clock, plus a `!` while speech recognition is disconnected. Since
@@ -149,7 +151,12 @@ Fonts on a 128×32 panel:
 | 3 | 6x13 | 21 × 2 |
 | 4 | 7x13 | 18 × 2 |
 
-An Uno only has flash for the first two.
+An Uno only has flash for the first two, and only RAM for about 120 bytes of
+transcript — roughly two and a half rows of Cyrillic, since each character
+is two bytes. Filling all four rows needs an ESP32. The cap is
+`AR_HISTORY_CHARS`, and `?` reports free memory as `ram=` so the headroom is
+visible; going past what fits makes Arduino `String` appends fail silently
+rather than raise anything.
 
 ## Cost
 
@@ -176,6 +183,10 @@ board, so nothing is written until `SERIAL_PORT` names the right one.
 `npm run ports` lists the candidates; `arduino-cli board list` adds whatever
 the USB descriptors reveal. CH340 adapters report no model, so an Uno and a
 Nano clone look identical from the host — check the silkscreen.
+
+**Single words flash in and out** — that is speech recognition revising its
+interim guesses. `SHOW_SOURCE_INTERIM=false` (the default) shows only
+finished phrases, which scroll up cleanly.
 
 **The mic meter is pinned at full** — capture gain is too high, which hurts
 recognition accuracy. Turn it down in `alsamixer` (F4 for capture).

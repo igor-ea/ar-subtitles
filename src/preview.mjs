@@ -99,7 +99,9 @@ export class Screen {
     const full = [this.committed, this.interim].filter(Boolean).join(" ");
     const wrapped = wrap(full, cols);
     const visible = wrapped.slice(-rows);
-    while (visible.length < rows) visible.push("");
+    // Pad above, not below: the panel is bottom-aligned, so text rises out
+    // of the last row instead of growing down from the first.
+    while (visible.length < rows) visible.unshift("");
     return visible.map((l) => l.padEnd(cols, " "));
   }
 
