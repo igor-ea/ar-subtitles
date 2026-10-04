@@ -1,0 +1,171 @@
+# AR Glasses — live subtitles
+
+Live Italian/English → Russian subtitles on a DIY birdbath AR display.
+Google Glass style: a 0.91" SSD1306 OLED, a Z-fold mirror path, a 45 mm lens
+and a beam-splitter cube in front of one eye.
+
+This repository is the software half. The optics and the parts list live in
+the Obsidian note `OpenClaw/Projects/AR Очки субтитры.md`.
+
+## Current stage
+
+A desktop prototype. Everything runs on the PC and the display hangs off a
+USB serial port:
+
+```
+PC microphone ─► Deepgram (speech to text) ─► Claude Haiku (→ Russian) ─► USB serial ─► Arduino/ESP32 ─► SSD1306
+```
+
+The on-glasses microphone, the battery and the Bluetooth link to a phone are
+later steps. The serial line protocol is deliberately tiny, so swapping the
+transport for BLE later means reimplementing one class, not the pipeline.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/main.mjs` | the pipeline: mic → STT → translation → panel |
+| `src/stt.mjs` | Deepgram streaming client, reconnects on its own |
+| `src/translate.mjs` | Claude Haiku translator with rolling context |
+| `src/glasses.mjs` | serial writer, the line protocol, port auto-detect |
+| `src/preview.mjs` | 128×32 panel mirrored in the terminal |
+| `src/say.mjs` | push text to the panel without the microphone |
+| `firmware/ar_subtitles/` | the Arduino sketch: word-wrapped Cyrillic on the OLED |
+
+## Setup
+
+### 1. Host
+
+```bash
+npm install
+cp .env.example .env
+$EDITOR .env          # DEEPGRAM_API_KEY and ANTHROPIC_API_KEY
+```
+
+Keys come from [console.deepgram.com](https://console.deepgram.com) and
+[console.anthropic.com](https://console.anthropic.com). Deepgram's free tier
+covers roughly 45 minutes a month, which is enough to get this working.
+
+Try the display logic before touching any hardware or spending anything:
+
+```bash
+npm run say -- --no-serial --demo
+```
+
+That draws the real panel geometry in the terminal — glyphs, word wrap,
+hard-split of an unbreakable word, and the four-line scroll.
+
+### 2. Wire the OLED
+
+The SSD1306 module is I²C, address 0x3C, and runs happily on 3.3 V.
+
+| OLED | Arduino Uno/Nano | ESP32 dev board | ESP32-S3 Mini |
+|---|---|---|---|
+| VCC | 3.3V | 3.3V | 3.3V |
+| GND | GND | GND | GND |
+| SCL | A5 | 22 | set `AR_I2C_SCL` |
+| SDA | A4 | 21 | set `AR_I2C_SDA` |
+
+S3 boards vary by vendor, so its pins are left to `firmware/ar_subtitles/config.h`
+(the commented-out defines near the bottom; 8/9 is the common pair).
+
+### 3. Flash
+
+```bash
+arduino-cli compile -b arduino:avr:uno   firmware/ar_subtitles
+arduino-cli upload  -b arduino:avr:uno   -p /dev/ttyUSB0 firmware/ar_subtitles
+```
+
+Swap the board for `esp32:esp32:esp32` or `esp32:esp32:esp32s3` as needed.
+Both targets are known to build. The sketch needs the `U8g2` library, which
+carries the Cyrillic bitmap fonts:
+
+```bash
+arduino-cli lib install U8g2
+```
+
+On boot the panel shows `AR субтитры готовы`. If that renders, the font,
+the I²C wiring and the address are all correct.
+
+### 4. Run
+
+```bash
+npm run ports                      # find the board
+npm run say -- --demo              # same test, now on the real panel
+npm start                          # live subtitles
+```
+
+## Commands
+
+```
+npm start                          mic → Deepgram → Claude → glasses
+npm start -- --no-serial           pipeline without a board attached
+npm start -- --font 0              panel font 0..4
+npm start -- --device plughw:1,0   pick an ALSA capture device
+npm run say -- "Привет, мир"       push one phrase to the panel
+npm run say -- --translate "ciao"  test the Claude path alone, no microphone
+npm run ports                      list serial ports
+```
+
+## Panel protocol
+
+Newline-framed UTF-8 over serial, 115200 8N1. Readable enough to drive from
+a terminal by hand.
+
+| Command | Effect |
+|---|---|
+| `t <text>` | append finalized text, drop any interim |
+| `i <text>` | replace the in-progress tail |
+| `c` | clear and blank |
+| `b <0-255>` | panel contrast |
+| `f <0-4>` | font index |
+| `p <0\|1>` | power save off / on |
+| `?` | print status back |
+
+The firmware word-wraps in real glyph widths, never splits a multi-byte
+character, keeps the last few lines, and blanks itself after eight idle
+seconds — burn-in protection, and less distraction when nobody is talking.
+
+Fonts on a 128×32 panel:
+
+| Index | Font | Columns × rows |
+|---|---|---|
+| 0 | 4x6 | 32 × 5 |
+| 1 | 5x8 | 25 × 4 (default) |
+| 2 | 6x12 | 21 × 2 |
+| 3 | 6x13 | 21 × 2 |
+| 4 | 7x13 | 18 × 2 |
+
+An Uno only has flash for the first two.
+
+## Cost
+
+Translation runs on `claude-haiku-4-5`. Only finished phrases are translated
+by default, which is a few cents an hour of conversation; the host prints the
+token count and an estimate on exit.
+
+`TRANSLATE_INTERIM=true` also translates speech as it is being spoken. It cuts
+latency noticeably and costs roughly a dollar an hour, because it fires a
+request every `INTERIM_THROTTLE_MS` while someone is talking. Off by default.
+
+With it off, `SHOW_SOURCE_INTERIM=true` shows the raw Italian or English while
+a phrase is still being spoken, then replaces it with the Russian once the
+phrase settles. That part is free.
+
+## Troubleshooting
+
+**`cannot open /dev/ttyUSB0: EACCES`** — `sudo usermod -aG dialout $USER`,
+then log out and back in.
+
+**The mic meter is pinned at full** — capture gain is too high, which hurts
+recognition accuracy. Turn it down in `alsamixer` (F4 for capture).
+
+**The mic meter stays empty** — `arecord -L` lists the devices; set
+`AUDIO_DEVICE` in `.env` or pass `--device`.
+
+**Nothing on the panel, but the host looks fine** — `i2cdetect -y 1` should
+show `3c`. Otherwise it is wiring, or a module strapped to 0x3D.
+
+**Italian is transcribed as nonsense** — `STT_LANGUAGE=multi` needs
+`STT_MODEL=nova-3`. For one known language, `nova-2` with `STT_LANGUAGE=it`
+is a little more accurate.

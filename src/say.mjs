@@ -1,0 +1,111 @@
+import { config, TARGET_CODE } from "./config.mjs";
+import { Glasses, NullGlasses } from "./glasses.mjs";
+import { Translator } from "./translate.mjs";
+import { Screen } from "./preview.mjs";
+
+// Bring-up tool: push text at the panel without involving the microphone or
+// Deepgram. Checks wiring, Cyrillic glyphs, wrapping and the font choice,
+// and with --translate it exercises the Claude path on its own.
+
+const DEMO = [
+  "Привет! Это тест субтитров.",
+  "Короткая строка.",
+  "Длинная фраза, которая заведомо не влезает в одну строку и должна аккуратно перенестись по словам без разрыва букв.",
+  "Числа и имена: 42, Palermo, Wi-Fi, ESP32-S3.",
+  "Непереносимоедлинноесловобезпробеловкотороепридётсярезатьжёстко",
+];
+
+const argv = process.argv.slice(2);
+const flags = new Set();
+const words = [];
+let fontArg = null;
+
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === "--font") fontArg = Number.parseInt(argv[++i], 10);
+  else if (a.startsWith("--")) flags.add(a);
+  else words.push(a);
+}
+
+if (flags.has("--help") || (!words.length && !flags.has("--demo"))) {
+  console.log(`Push text to the glasses panel.
+
+  npm run say -- "Привет, мир"
+  npm run say -- --demo               canned wrapping / glyph test
+  npm run say -- --translate "ciao, come stai?"
+  npm run say -- --font 2 "текст"
+  npm run say -- --no-serial --demo   terminal preview only`);
+  process.exit(0);
+}
+
+const font = Number.isFinite(fontArg) ? fontArg : config.panel.font;
+const phrases = flags.has("--demo") ? DEMO : [words.join(" ")];
+
+const screen = new Screen({ font });
+
+let glasses;
+if (flags.has("--no-serial")) {
+  glasses = new NullGlasses();
+  screen.log("serial disabled — terminal preview only");
+} else {
+  glasses = new Glasses({ port: config.serial.port, baud: config.serial.baud });
+  try {
+    screen.log(`glasses on ${glasses.open()}`);
+  } catch (err) {
+    screen.log(err.message);
+    screen.log("continuing with the terminal preview only");
+    glasses = new NullGlasses();
+  }
+}
+
+glasses.on?.("line", (line) => screen.log(`board: ${line}`));
+
+glasses.setFont(font);
+glasses.setContrast(config.panel.contrast);
+glasses.clear();
+
+let translator = null;
+if (flags.has("--translate")) {
+  if (!config.translate.apiKey && !process.env.ANTHROPIC_AUTH_TOKEN) {
+    console.error("ANTHROPIC_API_KEY is not set — see .env.example");
+    process.exit(1);
+  }
+  translator = new Translator({
+    apiKey: config.translate.apiKey || undefined,
+    model: config.translate.model,
+    target: config.translate.target,
+    targetCode: TARGET_CODE,
+  });
+}
+
+let committed = "";
+
+for (const phrase of phrases) {
+  if (!phrase) continue;
+
+  let out = phrase;
+  if (translator) {
+    try {
+      const result = await translator.translate(phrase, { remember: true });
+      out = result.text || phrase;
+      screen.log(`${phrase}\n→ ${out}`);
+    } catch (err) {
+      screen.log(`translate: ${err.message}`);
+    }
+  }
+
+  committed = committed ? `${committed} ${out}` : out;
+  screen.setText({ committed });
+  glasses.final(out);
+
+  if (phrases.length > 1) await sleep(2500);
+}
+
+screen.setStatus("done — the panel blanks itself after a few idle seconds");
+screen.render();
+screen.finish();
+glasses.close();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

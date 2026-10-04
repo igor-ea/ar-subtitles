@@ -1,0 +1,46 @@
+import "dotenv/config";
+
+const str = (k, d = "") => (process.env[k] ?? d).trim();
+const num = (k, d) => {
+  const v = Number.parseInt(str(k), 10);
+  return Number.isFinite(v) ? v : d;
+};
+const bool = (k, d) => {
+  const v = str(k).toLowerCase();
+  if (!v) return d;
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+};
+
+export const config = {
+  stt: {
+    apiKey: str("DEEPGRAM_API_KEY"),
+    model: str("STT_MODEL", "nova-3"),
+    language: str("STT_LANGUAGE", "multi"),
+  },
+  translate: {
+    apiKey: str("ANTHROPIC_API_KEY"),
+    model: str("TRANSLATE_MODEL", "claude-haiku-4-5"),
+    target: str("TARGET_LANGUAGE", "русский"),
+    interim: bool("TRANSLATE_INTERIM", false),
+    interimThrottleMs: num("INTERIM_THROTTLE_MS", 900),
+  },
+  showSourceInterim: bool("SHOW_SOURCE_INTERIM", true),
+  audio: {
+    device: str("AUDIO_DEVICE", "default"),
+    rate: 16000,
+  },
+  serial: {
+    port: str("SERIAL_PORT") || null,
+    baud: num("SERIAL_BAUD", 115200),
+  },
+  panel: {
+    font: num("PANEL_FONT", 1),
+    contrast: num("PANEL_CONTRAST", 255),
+  },
+};
+
+// Target-language code for the "already in the target language, skip the
+// translator" shortcut. Only the languages Deepgram actually reports.
+export const TARGET_CODE = { русский: "ru", английский: "en", italiano: "it" }[
+  config.translate.target.toLowerCase()
+] ?? null;

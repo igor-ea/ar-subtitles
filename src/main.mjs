@@ -1,0 +1,248 @@
+import { config, TARGET_CODE } from "./config.mjs";
+import { openMic, peakLevel } from "./mic.mjs";
+import { SpeechToText } from "./stt.mjs";
+import { Translator, estimateCost } from "./translate.mjs";
+import { Glasses, NullGlasses } from "./glasses.mjs";
+import { Screen } from "./preview.mjs";
+
+// Mirror of what the firmware keeps, so the terminal panel and the real
+// panel show the same thing.
+const HISTORY_CHARS = 240;
+
+const args = parseArgs(process.argv.slice(2));
+
+if (args.help) {
+  usage();
+  process.exit(0);
+}
+
+const missing = [];
+if (!config.stt.apiKey) missing.push("DEEPGRAM_API_KEY");
+if (!config.translate.apiKey && !process.env.ANTHROPIC_AUTH_TOKEN) {
+  missing.push("ANTHROPIC_API_KEY");
+}
+if (missing.length) {
+  console.error(`Missing ${missing.join(" and ")}.`);
+  console.error("Copy .env.example to .env and fill in the keys.");
+  process.exit(1);
+}
+
+const font = args.font ?? config.panel.font;
+const screen = new Screen({ font });
+
+// --- Output: the glasses, or nothing if no board is attached --------------
+
+let glasses;
+if (args.noSerial) {
+  glasses = new NullGlasses();
+  glasses.open();
+  screen.log("serial disabled — terminal preview only");
+} else {
+  glasses = new Glasses({
+    port: args.port ?? config.serial.port,
+    baud: config.serial.baud,
+  });
+  try {
+    const path = glasses.open();
+    screen.log(`glasses on ${path} @ ${config.serial.baud}`);
+  } catch (err) {
+    screen.log(`${err.message}`);
+    screen.log("continuing with the terminal preview only");
+    glasses = new NullGlasses();
+    glasses.open();
+  }
+}
+
+glasses.on?.("line", (line) => screen.log(`board: ${line}`));
+glasses.on?.("error", (err) => screen.log(`serial: ${err.message}`));
+
+glasses.setFont(font);
+glasses.setContrast(config.panel.contrast);
+glasses.clear();
+
+// --- Translation ----------------------------------------------------------
+
+const translator = new Translator({
+  apiKey: config.translate.apiKey || undefined,
+  model: config.translate.model,
+  target: config.translate.target,
+  targetCode: TARGET_CODE,
+});
+
+let committed = "";
+let interimInFlight = false;
+let lastInterimAt = 0;
+let lastInterimSource = "";
+
+function appendCommitted(text) {
+  committed = committed ? `${committed} ${text}` : text;
+  const chars = [...committed];
+  if (chars.length > HISTORY_CHARS) {
+    committed = chars.slice(-HISTORY_CHARS).join("");
+  }
+  screen.setText({ committed, interim: "" });
+}
+
+// --- Speech to text -------------------------------------------------------
+
+const stt = new SpeechToText({
+  apiKey: config.stt.apiKey,
+  model: config.stt.model,
+  language: config.stt.language,
+  rate: config.audio.rate,
+});
+
+stt.on("open", () =>
+  screen.setStatus(
+    `listening · ${config.stt.model}/${config.stt.language} → ${config.translate.model}`,
+  ),
+);
+
+stt.on("close", (code) => screen.setStatus(`stt disconnected (${code}), retrying…`));
+
+stt.on("error", (err) => {
+  screen.log(`stt: ${err.message}`);
+  screen.setStatus("stt error");
+});
+
+stt.on("interim", ({ text }) => {
+  if (config.translate.interim) {
+    maybeTranslateInterim(text);
+  } else if (config.showSourceInterim) {
+    // Untranslated, but it costs nothing and proves the mic is live.
+    screen.setText({ interim: text });
+    glasses.interim(text);
+  }
+});
+
+// Finals are handled one at a time. Two phrases can arrive closer together
+// than a translation takes, and showing them out of order reads as nonsense.
+let finalQueue = Promise.resolve();
+
+stt.on("final", ({ text, language }) => {
+  finalQueue = finalQueue.then(() => handleFinal(text, language));
+});
+
+async function handleFinal(text, language) {
+  try {
+    const { text: translated, skipped } = await translator.translate(text, {
+      language,
+      remember: true,
+    });
+    const out = translated || (skipped ? text : "");
+    if (!out) return;
+    appendCommitted(out);
+    glasses.final(out);
+    screen.log(`${language ?? "??"}: ${text}\n→ ${out}`);
+  } catch (err) {
+    screen.log(`translate: ${err.message}`);
+    // Better a line of Italian on the panel than a gap.
+    appendCommitted(text);
+    glasses.final(text);
+  }
+}
+
+/**
+ * Translate in-progress speech, rate limited. Each call is a billed request,
+ * so only fire when enough time has passed and the words actually moved on.
+ */
+async function maybeTranslateInterim(text) {
+  const now = Date.now();
+  if (interimInFlight) return;
+  if (now - lastInterimAt < config.translate.interimThrottleMs) return;
+  if (text === lastInterimSource) return;
+  if (Math.abs(text.length - lastInterimSource.length) < 4) return;
+
+  interimInFlight = true;
+  lastInterimAt = now;
+  lastInterimSource = text;
+  try {
+    const { text: translated, stale } = await translator.translate(text);
+    if (!stale && translated) {
+      screen.setText({ interim: translated });
+      glasses.interim(translated);
+    }
+  } catch (err) {
+    screen.log(`translate (interim): ${err.message}`);
+  } finally {
+    interimInFlight = false;
+  }
+}
+
+// --- Microphone -----------------------------------------------------------
+
+const mic = openMic({ device: args.device ?? config.audio.device, rate: config.audio.rate });
+
+let levelTick = 0;
+mic.audio.on("data", (chunk) => {
+  stt.send(chunk);
+  // The meter only needs to be eye-accurate, so sample it cheaply.
+  if (++levelTick % 4 === 0) {
+    screen.setLevel(peakLevel(chunk));
+    // Only worth redrawing when the panel can be updated in place.
+    if (screen.ansi) screen.render();
+  }
+});
+
+mic.audio.on("end", () => screen.log("microphone stream ended"));
+
+screen.setStatus("connecting…");
+stt.connect();
+
+// --- Shutdown -------------------------------------------------------------
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  mic.stop();
+  await stt.close();
+  glasses.clear();
+  glasses.close();
+  screen.finish();
+
+  const { calls, inputTokens, outputTokens } = translator.usage;
+  if (calls) {
+    const cost = estimateCost(translator.usage);
+    console.log(
+      `\n${calls} translation${calls === 1 ? "" : "s"} · ` +
+        `${inputTokens} in / ${outputTokens} out tokens · ~$${cost.toFixed(4)}`,
+    );
+  }
+  process.exit(0);
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+
+// --- CLI ------------------------------------------------------------------
+
+function parseArgs(argv) {
+  const out = { noSerial: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--no-serial") out.noSerial = true;
+    else if (a === "--help" || a === "-h") out.help = true;
+    else if (a === "--font") out.font = Number.parseInt(argv[++i], 10);
+    else if (a === "--port") out.port = argv[++i];
+    else if (a === "--device") out.device = argv[++i];
+    else console.error(`unknown argument: ${a}`);
+  }
+  return out;
+}
+
+function usage() {
+  console.log(`Live subtitles for the AR glasses.
+
+  npm start                     microphone → Deepgram → Claude → glasses
+  npm start -- --no-serial      no board attached, terminal preview only
+  npm start -- --font 0         panel font index (0..4, see config.h)
+  npm start -- --port /dev/ttyUSB0
+  npm start -- --device plughw:1,0    ALSA capture device (arecord -L)
+
+  npm run ports                 list serial ports
+  npm run say -- "ciao mondo"   push text to the panel without the microphone
+
+Settings live in .env — see .env.example.`);
+}

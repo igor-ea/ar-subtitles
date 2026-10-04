@@ -1,0 +1,50 @@
+#pragma once
+
+// ---------------------------------------------------------------------------
+// AR Subtitles — display config
+// ---------------------------------------------------------------------------
+
+// Serial speed. Must match SERIAL_BAUD in the host app (.env).
+#define AR_BAUD 115200
+
+// Idle timeout: blank the panel after this many ms with no new text.
+// OLED burn-in protection + less distraction when nobody is talking.
+#define AR_IDLE_BLANK_MS 8000UL
+
+// Max redraw rate. Subtitles arrive faster than the eye needs.
+#define AR_REDRAW_INTERVAL_MS 50UL
+
+// How much committed (finalized) text to keep. Only the tail is ever
+// visible, so this just needs to cover a few lines of wrap.
+#define AR_HISTORY_CHARS 220
+
+// Longest single line accepted from the host, in bytes.
+#define AR_RX_BUFFER 512
+
+// --- Font ----------------------------------------------------------------
+// Cyrillic U8g2 fonts, smallest to largest. On a 128x32 panel:
+//   u8g2_font_4x6_t_cyrillic    32 chars x 5 lines  (tiny)
+//   u8g2_font_5x8_t_cyrillic    25 chars x 4 lines  <- default
+//   u8g2_font_6x12_t_cyrillic   21 chars x 2 lines
+//   u8g2_font_6x13_t_cyrillic   21 chars x 2 lines
+//   u8g2_font_7x13_t_cyrillic   18 chars x 2 lines
+// Changeable at runtime with the `f` command (0..4).
+#define AR_DEFAULT_FONT 1
+
+// --- I2C pins ------------------------------------------------------------
+// Left undefined, U8g2 uses the board's default Wire pins:
+//   Uno/Nano A4=SDA A5=SCL | ESP32 21/22 | ESP32-S3 varies by board.
+// Uncomment and set for ESP32-S3 Mini style boards:
+// #define AR_I2C_SDA 8
+// #define AR_I2C_SCL 9
+
+// --- Small-RAM boards ----------------------------------------------------
+// An Uno/Nano has 2 KB of SRAM and the 128x32 frame buffer already takes
+// 512 B of it. Shrink the text buffers so String churn cannot exhaust the
+// heap mid-sentence.
+#if defined(__AVR__)
+  #undef AR_HISTORY_CHARS
+  #define AR_HISTORY_CHARS 120
+  #undef AR_RX_BUFFER
+  #define AR_RX_BUFFER 192
+#endif

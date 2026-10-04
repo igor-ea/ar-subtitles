@@ -1,0 +1,18 @@
+{
+  "name": "ar-glasses-subtitles",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Live IT/EN to RU subtitles for DIY AR glasses: desktop mic -> Deepgram -> Claude Haiku -> SSD1306 over serial",
+  "scripts": {
+    "start": "node src/main.mjs",
+    "preview": "node src/main.mjs --no-serial",
+    "say": "node src/say.mjs",
+    "ports": "node src/glasses.mjs --list"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.70.0",
+    "dotenv": "^17.0.0",
+    "ws": "^8.18.0"
+  }
+}
