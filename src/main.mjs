@@ -1,5 +1,5 @@
 import { config } from "./config.mjs";
-import { openMic, peakLevel } from "./mic.mjs";
+import { openMic, openFile, peakLevel } from "./mic.mjs";
 import { SpeechToText } from "./stt.mjs";
 import {
   createTranslator,
@@ -18,8 +18,13 @@ const HISTORY_CHARS = 240;
 
 const args = parseArgs(process.argv.slice(2));
 
-// Honour --no-translate before anything reads the backend.
+// Honour the overrides before anything reads the settings. These exist so
+// the timing can be compared across runs without editing .env between them.
 if (args.noTranslate) config.translate.backend = "off";
+if (args.backend) config.translate.backend = args.backend;
+if (Number.isFinite(args.forceFinal)) config.stt.forceFinalMs = args.forceFinal;
+if (Number.isFinite(args.cps)) config.display.cps = args.cps;
+if (Number.isFinite(args.minLine)) config.display.minLineMs = args.minLine;
 
 if (args.help) {
   usage();
@@ -46,7 +51,13 @@ const screen = new Screen({ font });
 // traffic has to be readable afterwards.
 const log = new SessionLog({ enabled: !args.noLog });
 if (log.error) screen.log(`session log: ${log.error}`);
-log.event("start", "", `stt=${config.stt.model}/${config.stt.language} font=${font}`);
+log.event(
+  "start",
+  args.audio ?? "",
+  `stt=${config.stt.model}/${config.stt.language} font=${font} ` +
+    `force_final=${config.stt.forceFinalMs}ms cps=${config.display.cps} ` +
+    `min_line=${config.display.minLineMs}ms backend=${config.translate.backend}`,
+);
 
 // --- Output: the glasses, or nothing if no board is attached --------------
 
@@ -333,7 +344,19 @@ async function maybeTranslateInterim(text) {
 
 // --- Microphone -----------------------------------------------------------
 
-const mic = openMic({ device: args.device ?? config.audio.device, rate: config.audio.rate });
+// A recording replays at its real rate, so recognition behaves as it would
+// live and two runs over the same audio are actually comparable.
+const mic = args.audio
+  ? openFile({ path: args.audio, rate: config.audio.rate })
+  : openMic({ device: args.device ?? config.audio.device, rate: config.audio.rate });
+
+if (args.audio) screen.log(`replaying ${args.audio}`);
+
+mic.audio.on("error", (err) => {
+  screen.log(err.message);
+  log.event("error", err.message);
+  shutdown();
+});
 
 let levelTick = 0;
 mic.audio.on("data", (chunk) => {
@@ -346,7 +369,11 @@ mic.audio.on("data", (chunk) => {
   }
 });
 
-mic.audio.on("end", () => screen.log("microphone stream ended"));
+mic.audio.on("end", () => {
+  screen.log(args.audio ? "recording finished" : "microphone stream ended");
+  // Let the tail of the pipeline drain before tearing it down.
+  if (args.audio) setTimeout(shutdown, 6000);
+});
 
 screen.setStatus("connecting…");
 stt.connect();
@@ -394,6 +421,11 @@ function parseArgs(argv) {
     if (a === "--no-serial") out.noSerial = true;
     else if (a === "--no-translate") out.noTranslate = true;
     else if (a === "--no-log") out.noLog = true;
+    else if (a === "--audio") out.audio = argv[++i];
+    else if (a === "--backend") out.backend = argv[++i];
+    else if (a === "--force-final") out.forceFinal = Number.parseInt(argv[++i], 10);
+    else if (a === "--cps") out.cps = Number.parseInt(argv[++i], 10);
+    else if (a === "--min-line") out.minLine = Number.parseInt(argv[++i], 10);
     else if (a === "--help" || a === "-h") out.help = true;
     else if (a === "--font") out.font = Number.parseInt(argv[++i], 10);
     else if (a === "--port") out.port = argv[++i];
@@ -410,6 +442,17 @@ function usage() {
   npm start -- --no-serial      no board attached, terminal preview only
   npm start -- --no-translate   skip translation, show the speech as spoken
   npm start -- --no-log         do not record the session to logs/
+
+Comparing timing settings, all over the same recording:
+  npm run record -- 60                  capture 60s of microphone to a file
+  npm start -- --audio rec.raw --force-final 1500
+  npm start -- --audio rec.raw --force-final 3000 --cps 20
+  npm run analyse                       read back the newest session log
+
+  --backend off|ollama|claude-code|api  translation backend for this run
+  --force-final <ms>  how long to wait before closing a segment
+  --cps <n>           characters per second released to the panel
+  --min-line <ms>     floor on how briefly a chunk can stand
   npm start -- --font 0         panel font index (0..4, see config.h)
   npm start -- --port /dev/ttyUSB0
   npm start -- --device plughw:1,0    ALSA capture device (arecord -L)

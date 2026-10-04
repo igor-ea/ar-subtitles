@@ -9,7 +9,9 @@
     "preview": "node src/main.mjs --no-serial",
     "say": "node src/say.mjs",
     "ports": "node src/glasses.mjs --list",
-    "flash": "bash scripts/flash.sh"
+    "flash": "bash scripts/flash.sh",
+    "record": "bash scripts/record.sh",
+    "analyse": "node src/analyse.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.70.0",
