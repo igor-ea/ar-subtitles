@@ -203,6 +203,23 @@ host sizes commands to fit. This matters: an Uno buffers 64 bytes and a
 redraw blocks its loop for over ten milliseconds, so longer commands used to
 be clipped mid-word with no error anywhere.
 
+### Reading pace
+
+Speech recognition does not deliver a steady trickle. After a pause it
+settles a whole sentence at once, and the panel holds only a few lines, so
+sent straight through the text lands in one frame and scrolls past unread.
+
+Output is queued and released about a line a second, `DISPLAY_CPS`
+characters per second. A fixed rate would fall steadily further behind a
+talkative speaker, so the rate rises with the backlog: a small queue reads
+comfortably, a large one catches up, capped so it never simply dumps. The
+first chunk after a quiet spell goes out immediately, so nothing is added to
+the latency that matters. `DISPLAY_CPS=0` turns metering off.
+
+New text slides up into place over a few frames rather than snapping a whole
+row at a time. `AR_SCROLL_STEP` in the firmware config sets how many pixels
+each frame moves: smaller is smoother and slower.
+
 Fonts on a 128×32 panel:
 
 | Index | Font | Columns × rows |
