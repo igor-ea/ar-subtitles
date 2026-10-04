@@ -155,6 +155,21 @@ a substitute — `llama3.2:3b`, measured on this machine, rendered "three in
 the afternoon" as "тридцать часов после полудня" and left whole English
 phrases untranslated, because Russian is not one of its supported languages.
 
+Measured on a GTX 1050: first token about 650 ms, whole answer 1.3 to 2.1
+seconds. That is no quicker than the hosted path, because the 4B model wants
+6.3 GB and a 4 GB card leaves a third of it on the CPU. Gemma 3 carries a
+vision tower that a translator never uses, and capping the context does not
+claw that back. What the local path does buy is no quota, no network and no
+bill.
+
+Quality is usable but weaker on idiom: "Un secondo, la carne" came back as
+"Во-вторых, мясо" when it means "just a second", and one answer gained a
+word that was not in the source. Plain sentences were clean.
+
+The model is pinned in memory for thirty minutes at a time. Ollama drops an
+idle model after five, and loading this one back takes about fifteen seconds
+— mid-conversation that is a dead panel.
+
 **`off`**, or `npm start -- --no-translate`, skips translation entirely and
 puts the recognised speech on the panel as spoken. The only delay left is
 recognition settling a phrase, which is the way to judge how the rest of the

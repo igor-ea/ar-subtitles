@@ -16,6 +16,17 @@
 const DEFAULT_URL = "http://127.0.0.1:11434";
 const REQUEST_TIMEOUT_MS = 20000;
 
+// One short phrase in, one short phrase out. Gemma 3 defaults to a huge
+// context and Ollama sizes its KV cache to match, which pushed the 4B model
+// to 6.3 GB — too big for a 4 GB card, so a third of it ran on the CPU.
+// Capping the context is what makes it fit.
+const CONTEXT_TOKENS = 1024;
+
+// Ollama unloads an idle model after five minutes, and loading this one back
+// takes about fifteen seconds. Mid-conversation that is a dead panel, so
+// keep it resident.
+const KEEP_ALIVE = "30m";
+
 // Deepgram reports ISO codes; the prompt wants the language written out.
 const LANGUAGE_NAMES = {
   en: "English",
@@ -88,7 +99,8 @@ export class OllamaTranslator {
       model: this.model,
       prompt: "ok",
       stream: false,
-      options: { num_predict: 1 },
+      keep_alive: KEEP_ALIVE,
+      options: { num_predict: 1, num_ctx: CONTEXT_TOKENS },
     });
     if (res.error) throw new Error(`ollama: ${res.error}`);
   }
@@ -116,8 +128,13 @@ export class OllamaTranslator {
         text,
       }),
       stream: Boolean(onDelta),
+      keep_alive: KEEP_ALIVE,
       // Translation wants the likeliest reading, not a creative one.
-      options: { temperature: 0, num_predict: 200 },
+      options: {
+        temperature: 0,
+        num_predict: 200,
+        num_ctx: CONTEXT_TOKENS,
+      },
     };
 
     const json = onDelta
