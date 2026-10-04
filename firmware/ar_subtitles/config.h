@@ -9,8 +9,9 @@
 
 // Idle timeout: drop to the standby screen after this many ms with no new
 // text, so stale subtitles do not sit in the eye line.
-// Long enough to finish reading the last phrase on screen.
-#define AR_IDLE_BLANK_MS 20000UL
+// How long the last phrase stays up once talking stops. Long: a pause in a
+// conversation should not wipe what was just said.
+#define AR_IDLE_BLANK_MS 120000UL
 
 // Standby screen. Shows a short line the host keeps fresh (the clock), so
 // the display proves it is alive instead of going black.
@@ -48,6 +49,10 @@
 // Changeable at runtime with the `f` command (0..4).
 #define AR_DEFAULT_FONT 1
 
+// Scratch space for one rendered line. The widest font gives 32 columns and
+// Cyrillic is two bytes a character, so 72 covers it with room over.
+#define AR_SCRATCH 72
+
 // I2C address of the panel. 0x3C on every SSD1306 module seen so far;
 // a few are strapped to 0x3D.
 #define AR_I2C_ADDR 0x3C
@@ -75,15 +80,15 @@
 // An Uno/Nano has 2 KB of SRAM and the 128x32 frame buffer already takes
 // 512 B of it. Shrink the text buffers so String churn cannot exhaust the
 // heap mid-sentence.
-// Filling all four rows with Cyrillic needs about 200 bytes of history, and
-// an Uno cannot reach that: the wrap buffers take the rest of its 2 KB and
-// String growth then fails silently. 120 bytes is what fits, which is
-// roughly two and a half rows. An ESP32 has no such limit and fills the
-// panel. The receive buffer is sized from the 64-byte serial buffer the
-// host writes into, so 96 is already generous.
+// Four rows of 25 Cyrillic characters is about 200 bytes. That used to be
+// out of reach on an Uno because wrapping allocated Strings for every word
+// and line; now it allocates nothing, so the transcript buffer is the only
+// claim on the heap and it is reserved once at boot. The receive buffer is
+// sized from the 64-byte serial buffer the host writes into, so 96 is
+// already generous.
 #if defined(__AVR__)
   #undef AR_HISTORY_CHARS
-  #define AR_HISTORY_CHARS 120
+  #define AR_HISTORY_CHARS 240
   #undef AR_RX_BUFFER
   #define AR_RX_BUFFER 96
 #endif

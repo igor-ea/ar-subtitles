@@ -74,9 +74,12 @@ static const uint8_t PANEL_W = 128;
 static const uint8_t PANEL_H = 32;
 static const uint8_t MAX_LINES = 5;  // 4x6 is the smallest font: 32/6 rows
 
-// Wrapped output. A ring, because only the last few lines are ever drawn.
-static String ring[MAX_LINES];
+// Wrapped output, held as byte offsets into the text rather than as copies.
+// A ring, because only the last few lines are ever drawn.
+static uint16_t lineStart[MAX_LINES];
+static uint16_t lineStop[MAX_LINES];
 static uint16_t ringTotal = 0;
+static char scratch[AR_SCRATCH];
 
 static String committed;  // finalized transcript tail
 static String interim;    // in-flight words, replaced as they firm up
@@ -135,56 +138,106 @@ static int freeRam() { return -1; }
 #endif
 
 // --- Line ring -------------------------------------------------------------
+//
+// Wrapping used to build Strings for every word, candidate line and wrapped
+// line. On a 2 KB board the heap ran dry mid-sentence, and a failed String
+// allocation returns an empty string with no error: the accumulated line was
+// silently wiped, the wrap collapsed to one line, and the panel appeared to
+// erase itself and start over.
+//
+// So nothing here allocates. Every font in the table is fixed width, so
+// wrapping counts characters instead of measuring pixels, and lines are kept
+// as offsets into the text that is already in memory.
 
-static void ringPush(const String &s) {
-  ring[ringTotal % MAX_LINES] = s;
+static void ringPush(uint16_t start, uint16_t stop) {
+  lineStart[ringTotal % MAX_LINES] = start;
+  lineStop[ringTotal % MAX_LINES] = stop;
   ringTotal++;
 }
 
-// Greedy word wrap measured in real glyph widths for the active font.
-static void wrapText(const String &text, uint8_t maxW) {
+// The visible text is committed + ' ' + interim, read without building it.
+static uint16_t textLen() {
+  return committed.length() + (interim.length() ? 1 + interim.length() : 0);
+}
+
+static char textAt(uint16_t i) {
+  const uint16_t c = committed.length();
+  if (i < c) return committed[i];
+  if (i == c) return ' ';
+  return interim[i - c - 1];
+}
+
+static uint16_t glyphCount(uint16_t start, uint16_t stop) {
+  uint16_t n = 0;
+  for (uint16_t i = start; i < stop; i += utf8Len((uint8_t)textAt(i))) n++;
+  return n;
+}
+
+// Greedy word wrap, in characters.
+static void wrapText(uint8_t cols) {
   ringTotal = 0;
-  String line;
+  if (!cols) return;
+
+  const uint16_t n = textLen();
   uint16_t i = 0;
-  const uint16_t n = text.length();
+  uint16_t ls = 0, le = 0, lineGlyphs = 0;
+  bool open = false;
 
   while (i < n) {
-    while (i < n && text[i] == ' ') i++;
+    while (i < n && textAt(i) == ' ') i++;
     if (i >= n) break;
 
-    const uint16_t start = i;
-    while (i < n && text[i] != ' ') i += utf8Len((uint8_t)text[i]);
+    uint16_t ws = i;
+    while (i < n && textAt(i) != ' ') i += utf8Len((uint8_t)textAt(i));
     if (i > n) i = n;
-    String word = text.substring(start, i);
+    const uint16_t we = i;
 
-    String cand = line.length() ? line + ' ' + word : word;
-    if (u8g2.getUTF8Width(cand.c_str()) <= maxW) {
-      line = cand;
-      continue;
-    }
+    uint16_t wg = glyphCount(ws, we);
 
-    if (line.length()) ringPush(line);
-
-    // A single word longer than the panel: hard-split it, but only ever on
-    // a character boundary.
-    while (u8g2.getUTF8Width(word.c_str()) > maxW) {
-      String part;
-      uint16_t j = 0;
-      while (j < word.length()) {
-        const uint8_t l = utf8Len((uint8_t)word[j]);
-        String next = part + word.substring(j, j + l);
-        if (u8g2.getUTF8Width(next.c_str()) > maxW) break;
-        part = next;
-        j += l;
+    // A word wider than the panel, broken on character boundaries.
+    while (wg > cols) {
+      if (open) {
+        ringPush(ls, le);
+        open = false;
       }
-      if (!part.length()) break;  // font cannot fit even one glyph
-      ringPush(part);
-      word = word.substring(j);
+      uint16_t cut = ws, taken = 0;
+      while (taken < cols && cut < we) {
+        cut += utf8Len((uint8_t)textAt(cut));
+        taken++;
+      }
+      ringPush(ws, cut);
+      ws = cut;
+      wg = glyphCount(ws, we);
     }
-    line = word;
+    if (!wg) continue;
+
+    if (!open) {
+      ls = ws;
+      le = we;
+      lineGlyphs = wg;
+      open = true;
+    } else if (lineGlyphs + 1 + wg <= cols) {
+      le = we;
+      lineGlyphs += 1 + wg;
+    } else {
+      ringPush(ls, le);
+      ls = ws;
+      le = we;
+      lineGlyphs = wg;
+    }
   }
 
-  if (line.length()) ringPush(line);
+  if (open) ringPush(ls, le);
+}
+
+// Copy one span into the scratch buffer and draw it.
+static void drawSpan(uint16_t start, uint16_t stop, int16_t y) {
+  uint16_t k = 0;
+  for (uint16_t i = start; i < stop && k < AR_SCRATCH - 1; i++) {
+    scratch[k++] = textAt(i);
+  }
+  scratch[k] = '\0';
+  u8g2.drawUTF8(0, y, scratch);
 }
 
 // --- Rendering -------------------------------------------------------------
@@ -241,12 +294,11 @@ static void render() {
   if (blanked) {
     drawHud();
   } else {
-    String full = committed;
-    if (interim.length()) {
-      if (full.length()) full += ' ';
-      full += interim;
-    }
-    wrapText(full, PANEL_W);
+    // No temporary copy of the text: wrapText reads committed and interim
+    // in place, which is the whole point of the offset-based wrap.
+    const uint8_t charW = u8g2.getMaxCharWidth();
+    const uint8_t cols = charW ? (uint8_t)(PANEL_W / charW) : 20;
+    wrapText(cols);
 
     const uint8_t pitch = u8g2.getMaxCharHeight();
     uint8_t visible = pitch ? PANEL_H / pitch : 1;
@@ -277,7 +329,8 @@ static void render() {
     int16_t y = (int16_t)(PANEL_H - 1) + (int16_t)scrollPx
               - (int16_t)pitch * (int16_t)(have - 1);
     for (uint16_t k = 0; k < have; k++) {
-      u8g2.drawUTF8(0, y, ring[(first + k) % MAX_LINES].c_str());
+      const uint16_t idx = (first + k) % MAX_LINES;
+      drawSpan(lineStart[idx], lineStop[idx], y);
       y += pitch;
     }
 
@@ -427,7 +480,17 @@ static void handleLine(char *line) {
       const uint16_t have = ringTotal < visible ? ringTotal : visible;
       Serial.print(have ? (int16_t)(PANEL_H - 1) - (int16_t)pitch * (int16_t)(have - 1) : -1);
       Serial.print(F(" line0="));
-      Serial.println(have ? ring[(ringTotal - have) % MAX_LINES] : String("-"));
+      if (have) {
+        const uint16_t idx = (ringTotal - have) % MAX_LINES;
+        uint16_t k = 0;
+        for (uint16_t i = lineStart[idx]; i < lineStop[idx] && k < AR_SCRATCH - 1; i++) {
+          scratch[k++] = textAt(i);
+        }
+        scratch[k] = '\0';
+        Serial.println(scratch);
+      } else {
+        Serial.println('-');
+      }
       break;
     }
 
