@@ -236,6 +236,13 @@ credit. Either way translation failures fall back to putting the recognised
 speech on the panel untranslated, so the glasses still run as a live
 transcriber.
 
+**`claude: Credit balance is too low` from the `claude-code` backend** —
+already handled, but worth knowing why: the CLI prefers an API key over the
+claude.ai login whenever it finds one in the environment, and `.env` puts
+`ANTHROPIC_API_KEY` there. The child process is spawned without either auth
+variable so it falls back to the subscription. If you see this again, check
+that nothing exports `ANTHROPIC_API_KEY` into the shell itself.
+
 **`the claude CLI is not on PATH`** — `TRANSLATE_BACKEND=claude-code` shells
 out to Claude Code. Install it, or switch to `TRANSLATE_BACKEND=api`.
 

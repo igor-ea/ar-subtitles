@@ -60,6 +60,15 @@ export class ClaudeCodeTranslator extends EventEmitter {
   // --- Process lifecycle ---------------------------------------------------
 
   #spawn() {
+    // The whole point of this backend is to use the Claude Code
+    // subscription, but the CLI prefers an API key whenever it finds one in
+    // the environment — and .env puts ANTHROPIC_API_KEY there. With a key
+    // that has no credit the session dies on startup, so hide both auth
+    // variables from the child and let it use the claude.ai login.
+    const env = { ...process.env };
+    delete env.ANTHROPIC_API_KEY;
+    delete env.ANTHROPIC_AUTH_TOKEN;
+
     // Run outside the project so no CLAUDE.md or repository context leaks in
     // and turns the translator into an assistant that answers the phrase.
     this.proc = spawn(
@@ -75,7 +84,7 @@ export class ClaudeCodeTranslator extends EventEmitter {
         "--verbose",
         "--system-prompt", systemPrompt(this.target),
       ],
-      { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"] },
+      { cwd: os.tmpdir(), env, stdio: ["pipe", "pipe", "pipe"] },
     );
 
     this.stdoutBuffer = "";
