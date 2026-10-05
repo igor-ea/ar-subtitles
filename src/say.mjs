@@ -29,7 +29,12 @@ for (let i = 0; i < argv.length; i++) {
 
 if (
   flags.has("--help") ||
-  (!words.length && !flags.has("--demo") && !flags.has("--pattern"))
+  (!words.length &&
+    !flags.has("--demo") &&
+    !flags.has("--pattern") &&
+    !flags.has("--ruler") &&
+    !flags.has("--view") &&
+    !flags.has("--rotate"))
 ) {
   console.log(`Push text to the glasses panel.
 
@@ -37,6 +42,9 @@ if (
   npm run say -- --demo               canned wrapping / glyph test
   npm run say -- --translate "ciao, come stai?"
   npm run say -- --font 2 "текст"
+  npm run say -- --ruler             линейка: какие колонки видно через оптику
+  npm run say -- --view 0 60         обрезать вывод под видимое окно, в пикселях
+  npm run say -- --rotate 2          повернуть панель на 180°, 0 вернуть
   npm run say -- --pattern            panel test pattern: frame, corners, text
   npm run say -- --no-serial --demo   terminal preview only`);
   process.exit(0);
@@ -66,6 +74,39 @@ glasses.on?.("line", (line) => screen.log(`board: ${line}`));
 
 if (!(await glasses.waitForReady())) {
   screen.log("board did not answer — carrying on, the panel keeps its settings");
+}
+
+if (flags.has("--view")) {
+  const x = Number.parseInt(words[0] ?? "0", 10);
+  const w = Number.parseInt(words[1] ?? "128", 10);
+  glasses.view(x, w);
+  await glasses.flush();
+  screen.log(`окно: ${x}..${x + w} px, то есть ${Math.floor(w / 5)} колонок шрифтом 5×8`);
+  screen.finish();
+  glasses.close();
+  process.exit(0);
+}
+
+if (flags.has("--ruler")) {
+  // Columns labelled in text units, so the answer converts straight into a
+  // usable width rather than into a pixel count nobody can act on.
+  glasses.ruler();
+  await glasses.flush();
+  screen.log("линейка на панели: прочти первую и последнюю видимую букву");
+  screen.log("сверху и снизу — одни и те же колонки, A..Y слева направо");
+  screen.finish();
+  glasses.close();
+  process.exit(0);
+}
+
+if (flags.has("--rotate")) {
+  const upside = (words[0] ?? "2") !== "0";
+  glasses.rotate(upside);
+  await glasses.flush();
+  screen.log(upside ? "повернул на 180°" : "вернул обычную ориентацию");
+  screen.finish();
+  glasses.close();
+  process.exit(0);
 }
 
 if (flags.has("--pattern")) {

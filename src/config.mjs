@@ -64,6 +64,10 @@ export const config = {
     maxBacklog: num("DISPLAY_MAX_BACKLOG", 600),
   },
   panel: {
+    // Columns the optics actually deliver, measured with `--ruler`. The
+    // firmware crops to the same window; this keeps the terminal mirror
+    // honest about what the eye sees.
+    cols: num("PANEL_COLS", 12),
     font: num("PANEL_FONT", 1),
     contrast: num("PANEL_CONTRAST", 255),
   },

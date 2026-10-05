@@ -162,7 +162,7 @@ let lastInterimSource = "";
 
 const paced = config.display.cps > 0;
 const pacer = new Pacer({
-  cols: fontGeometry(font).cols,
+  cols: config.panel.cols || fontGeometry(font).cols,
   cps: config.display.cps,
   minLineMs: config.display.minLineMs,
   lagChars: config.display.lagChars,

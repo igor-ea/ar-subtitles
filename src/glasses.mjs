@@ -386,6 +386,24 @@ export class Glasses extends EventEmitter {
    */
   verbose(on = true) { this.#enqueue(`v ${on ? 1 : 0}`); }
 
+  /** Turn the image 180°, for a panel mounted upside down in the housing. */
+  rotate(upsideDown = true) { this.#enqueue(`r ${upsideDown ? 2 : 0}`); }
+
+  /**
+   * The part of the panel the eye can actually see, in pixels. Measured with
+   * the ruler rather than guessed: the optics on this build only deliver a
+   * window, and drawing outside it wastes half the text.
+   */
+  view(x, width) { this.#enqueue(`w ${Math.round(x)} ${Math.round(width)}`); }
+
+  /**
+   * Hold a ruler: every text column labelled A, B, C… on the top and bottom
+   * rows, with a pixel scale between them. Looking through the optics, read
+   * off the first and last letter you can see — that is the usable width,
+   * already in the units the wrap uses.
+   */
+  ruler() { this.#enqueue("u"); }
+
   /** Hold a geometry test pattern, to judge the panel without any text. */
   testPattern() { this.#enqueue("x"); }
 
@@ -426,6 +444,9 @@ export class NullGlasses extends EventEmitter {
   testPattern() {}
   diagnose() {}
   verbose() {}
+  rotate() {}
+  ruler() {}
+  view() {}
   final() {}
   interim() {}
   clear() {}

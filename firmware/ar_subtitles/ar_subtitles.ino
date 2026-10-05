@@ -17,6 +17,9 @@
 //   ?          print status back over serial
 //   d          print the computed layout, for diagnosing a blank panel
 //   x          hold a test pattern, to judge the panel without any text
+//   r <0|2>    0 upright, 2 turned 180 degrees
+//   u          hold a ruler, to report which part of the panel is visible
+//   w <x> <w>  usable window in pixels, where the optics let the eye see
 //   v <0|1>    report every change of what is actually on the panel, so the
 //              host log can be compared against what the eye saw
 //
@@ -40,10 +43,16 @@
   #define AR_PANEL_CLASS U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C
 #endif
 
-#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
-AR_PANEL_CLASS u8g2(U8G2_R0, U8X8_PIN_NONE, AR_I2C_SCL, AR_I2C_SDA);
+#if defined(AR_ROTATE_180)
+  #define AR_ROTATION U8G2_R2
 #else
-AR_PANEL_CLASS u8g2(U8G2_R0, U8X8_PIN_NONE);
+  #define AR_ROTATION U8G2_R0
+#endif
+
+#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
+AR_PANEL_CLASS u8g2(AR_ROTATION, U8X8_PIN_NONE, AR_I2C_SCL, AR_I2C_SDA);
+#else
+AR_PANEL_CLASS u8g2(AR_ROTATION, U8X8_PIN_NONE);
 #endif
 
 // Each Cyrillic face costs 3-5 KB of flash, which an Uno cannot spare, so
@@ -97,6 +106,12 @@ static uint16_t rxLen = 0;
 
 static bool panelPresent = false;
 static bool testPattern = false;
+static bool ruler = false;
+
+// The part of the panel the eye can actually see. Everything that is meant
+// to be read is drawn inside it; the diagnostics deliberately are not.
+static uint8_t viewX = AR_VIEW_X;
+static uint8_t viewW = AR_VIEW_W;
 
 // Report what the panel is showing whenever it changes. Scroll frames do not
 // count: the content is the same, only its position moves.
@@ -260,7 +275,7 @@ static void loadSpan(uint16_t start, uint16_t stop) {
 // Copy one span into the scratch buffer and draw it.
 static void drawSpan(uint16_t start, uint16_t stop, int16_t y) {
   loadSpan(start, stop);
-  u8g2.drawUTF8(0, y, scratch);
+  u8g2.drawUTF8(viewX, y, scratch);
 }
 
 static void pumpSerial();
@@ -274,7 +289,7 @@ static void drawHud() {
 
   for (uint8_t i = 0; i < 3; i++) {
     const uint8_t h = 2 + i * 2;
-    const int16_t x = 2 + dx + i * 4;
+    const int16_t x = viewX + 2 + dx + i * 4;
     const int16_t y = 7 - h;
     if (i < hudBars) {
       u8g2.drawBox(x, y, 3, h);
@@ -286,13 +301,13 @@ static void drawHud() {
   u8g2.setFont(u8g2_font_4x6_t_cyrillic);
   if (hudLabel.length()) {
     const int16_t w = u8g2.getUTF8Width(hudLabel.c_str());
-    u8g2.drawUTF8(PANEL_W - w - 2 + dx, 6, hudLabel.c_str());
+    u8g2.drawUTF8(viewX + viewW - w - 2 + dx, 6, hudLabel.c_str());
   }
 
   if (hudClock.length()) {
     u8g2.setFont(u8g2_font_logisoso16_tn);
     const int16_t w = u8g2.getUTF8Width(hudClock.c_str());
-    u8g2.drawUTF8((PANEL_W - w) / 2 + dx, PANEL_H - 1, hudClock.c_str());
+    u8g2.drawUTF8(viewX + (viewW - w) / 2 + dx, PANEL_H - 1, hudClock.c_str());
   }
 
   applyFont();  // put the subtitle font back
@@ -300,6 +315,36 @@ static void drawHud() {
 
 static void render() {
   u8g2.clearBuffer();
+
+  if (ruler) {
+    // Columns are labelled in the same units as text, so an answer like
+    // "I see from C to U" converts straight into a usable width. Both the
+    // top and bottom rows are labelled, to catch a panel cut vertically.
+    u8g2.setFont(u8g2_font_5x8_t_cyrillic);
+    const uint8_t cw = u8g2.getMaxCharWidth();
+    const uint8_t cols = cw ? (uint8_t)(PANEL_W / cw) : 25;
+    char cell[2] = {0, 0};
+    for (uint8_t i = 0; i < cols; i++) {
+      cell[0] = (char)('A' + i);
+      u8g2.drawUTF8(i * cw, 6, cell);
+      u8g2.drawUTF8(i * cw, PANEL_H - 1, cell);
+    }
+
+    // Pixel scale down the middle: tall ticks every 20, short every 10.
+    for (uint8_t x = 0; x < PANEL_W; x += 10) {
+      const uint8_t h = (x % 20 == 0) ? 5 : 3;
+      u8g2.drawBox(x, 12, 1, h);
+    }
+    u8g2.drawBox(0, 18, PANEL_W, 1);          // a full-width line to find the real edge
+    u8g2.drawBox(0, 20, 2, 4);                 // left end marker
+    u8g2.drawBox(PANEL_W - 2, 20, 2, 4);       // right end marker
+
+    u8g2.sendBuffer();
+    applyFont();
+    lastDraw = millis();
+    dirty = false;
+    return;
+  }
 
   if (testPattern) {
     // A frame proves the panel is addressed to its real edges, the corner
@@ -322,7 +367,7 @@ static void render() {
     // No temporary copy of the text: wrapText reads committed and interim
     // in place, which is the whole point of the offset-based wrap.
     const uint8_t charW = u8g2.getMaxCharWidth();
-    const uint8_t cols = charW ? (uint8_t)(PANEL_W / charW) : 20;
+    const uint8_t cols = charW ? (uint8_t)(viewW / charW) : 20;
     if (textDirty) {
       wrapText(cols);
       textDirty = false;
@@ -441,6 +486,7 @@ static void trimTo(uint16_t maxBytes) {
 
 static void touch() {
   testPattern = false;
+  ruler = false;
   textDirty = true;
   lastText = millis();
   if (blanked) {
@@ -486,13 +532,38 @@ static void handleLine(char *line) {
       dirty = true;
       break;
 
+    case 'r':
+      u8g2.setDisplayRotation(atoi(arg) == 2 ? U8G2_R2 : U8G2_R0);
+      applyFont();      // rotation resets the font state
+      textDirty = true;
+      dirty = true;
+      break;
+
+    case 'w': {
+      char *second = strchr(arg, ' ');
+      const int x = atoi(arg);
+      const int w = second ? atoi(second + 1) : PANEL_W;
+      viewX = (uint8_t)(x < 0 ? 0 : (x > PANEL_W - 8 ? PANEL_W - 8 : x));
+      viewW = (uint8_t)(w < 8 ? 8 : (viewX + w > PANEL_W ? PANEL_W - viewX : w));
+      textDirty = true;  // a narrower window wraps differently
+      dirty = true;
+      break;
+    }
+
+    case 'u':
+      ruler = true;
+      dirty = true;
+      break;
+
     case 'x':
+      ruler = false;
       testPattern = true;
       dirty = true;
       break;
 
     case 'c':
       testPattern = false;
+      ruler = false;
       textDirty = true;
       scroll8 = 0;
       shownLines = 0;
@@ -589,6 +660,10 @@ static void handleLine(char *line) {
       Serial.print(contrast);
       Serial.print(F(" blanked="));
       Serial.print(blanked ? 1 : 0);
+      Serial.print(F(" view="));
+      Serial.print(viewX);
+      Serial.print('+');
+      Serial.print(viewW);
       Serial.print(F(" rx="));
       Serial.print((unsigned)AR_RX_CAPACITY);
       Serial.print(F(" chars="));
@@ -664,14 +739,14 @@ void setup() {
 void loop() {
   pumpSerial();
 
-  if (!testPattern && !blanked && millis() - lastText > AR_IDLE_BLANK_MS) {
+  if (!testPattern && !ruler && !blanked && millis() - lastText > AR_IDLE_BLANK_MS) {
     blanked = true;
     applyContrast();
     dirty = true;
   }
 
   // The standby line moves on a timer, so idle still needs the odd redraw.
-  if (!testPattern && blanked && millis() - lastDraw >= AR_IDLE_REDRAW_MS) dirty = true;
+  if (!testPattern && !ruler && blanked && millis() - lastDraw >= AR_IDLE_REDRAW_MS) dirty = true;
 
   if (dirty && millis() - lastDraw >= AR_REDRAW_INTERVAL_MS) render();
 

@@ -71,6 +71,20 @@
 // jumper wires.
 #define AR_I2C_CLOCK 400000
 
+// Usable window inside the panel, in pixels: where the optics actually let
+// the eye see. Measured with the ruler (`u`), not guessed — on this build
+// only columns A..L reach the eye, which is 60 px starting at the left
+// edge. Command `w <x> <width>` moves it at runtime, so realigning the
+// optics does not mean reflashing.
+#define AR_VIEW_X 0
+#define AR_VIEW_W 60
+
+// Which way up the panel sits. In the Z-fold the mirrors flip the image, and
+// the panel itself ends up mounted upside down in the housing, so the
+// firmware turns it back. Command `r` changes it at runtime while you are
+// looking through the optics, which beats reflashing to find out.
+#define AR_ROTATE_180
+
 // Panel controller. Modules sold as "0.91 inch 128x32" carry an SSD1306, an
 // SSD1315 or an SSD1316. The first two usually accept the SSD1306 init;
 // if the panel stays dark or garbled, switch this on — SSD1316 is the
