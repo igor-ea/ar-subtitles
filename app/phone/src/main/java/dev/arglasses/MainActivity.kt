@@ -95,7 +95,7 @@ class MainActivity : Activity() {
             }
         }.also { tiles[mode] = it }
 
-        page.addView(row(modeTile(Mode.TRANSLATE, "речь → русский"), modeTile(Mode.TRANSCRIBE, "речь как есть")))
+        page.addView(row(modeTile(Mode.TRANSLATE, "речь → ${settings.target}"), modeTile(Mode.TRANSCRIBE, "речь как есть")))
         page.addView(
             row(
                 tile("Суфлёр", "свой текст") { showTeleprompt() }.also { tiles[Mode.TELEPROMPT] = it },

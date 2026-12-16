@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Live IT/EN to RU subtitles for DIY AR glasses: desktop mic -> Deepgram -> Claude Haiku -> SSD1306 over serial",
+  "description": "Live translated subtitles for DIY AR glasses: desktop mic -> Deepgram -> Claude -> SSD1306 over serial",
   "scripts": {
     "start": "node src/main.mjs",
     "preview": "node src/main.mjs --no-serial",

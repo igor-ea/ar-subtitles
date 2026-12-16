@@ -1,7 +1,9 @@
 # AR Glasses — live subtitles
 
-Live Italian/English → Russian subtitles on a DIY birdbath AR display.
-Google Glass style: a small SSD1306 OLED, a Z-fold mirror path, a 45 mm lens
+Live translated subtitles on a DIY birdbath AR display: speech in one
+language, read in another, in front of your eye. Both languages are
+settings — the author's is Italian and English into Russian, which is why
+the examples below use them. Google Glass style: a small SSD1306 OLED, a Z-fold mirror path, a 45 mm lens
 and a beam-splitter cube in front of one eye.
 
 This repository is the software half: the firmware, a desktop host and an
@@ -27,6 +29,22 @@ PC microphone ─► Deepgram (speech to text) ─► Claude (→ Russian) ─�
 ```
 
 The on-glasses microphone and the battery are later steps.
+
+## Languages
+
+Nothing here is tied to one pair.
+
+- **Spoken language:** `STT_LANGUAGE` on the desktop, «Язык речи» in the
+  app. `multi` lets Deepgram's nova-3 follow a conversation that switches
+  between the major languages it supports; for anything else, give one
+  language code (`de`, `es`, …).
+- **Reading language:** `TARGET_LANGUAGE` on the desktop, «Переводить на» in
+  the app. Claude takes a language name in any language; the two Google
+  backends want a code (`ru`, `en`, `de`, …), and the on-device one fetches a
+  model for each pair the first time it meets it.
+- **What the panel can draw:** the firmware ships U8g2's Latin + Cyrillic
+  fonts, so translations into those scripts display; Greek, Arabic or CJK
+  would need other fonts, and an Uno has no flash to spare for them.
 
 ## Layout
 
