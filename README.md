@@ -1,24 +1,32 @@
 # AR Glasses — live subtitles
 
 Live Italian/English → Russian subtitles on a DIY birdbath AR display.
-Google Glass style: a 0.91" SSD1306 OLED, a Z-fold mirror path, a 45 mm lens
+Google Glass style: a small SSD1306 OLED, a Z-fold mirror path, a 45 mm lens
 and a beam-splitter cube in front of one eye.
 
-This repository is the software half. The optics and the parts list live in
-the Obsidian note `OpenClaw/Projects/AR Очки субтитры.md`.
+This repository is the software half: the firmware, a desktop host and an
+Android app. The optics and the parts list are kept in private notes.
 
 ## Current stage
 
-A desktop prototype. Everything runs on the PC and the display hangs off a
-USB serial port:
+Two ways to drive the glasses, both speaking the same line protocol.
+
+**From a phone, over Bluetooth.** The Android app in `app/` runs the whole
+pipeline in a foreground service, so it keeps going with the phone in a
+pocket:
 
 ```
-PC microphone ─► Deepgram (speech to text) ─► Claude Haiku (→ Russian) ─► USB serial ─► Arduino/ESP32 ─► SSD1306
+phone microphone ─► Deepgram ─► Claude / Google / on-device Google ─► BLE ─► ESP32-C3 ─► 72×40 OLED
 ```
 
-The on-glasses microphone, the battery and the Bluetooth link to a phone are
-later steps. The serial line protocol is deliberately tiny, so swapping the
-transport for BLE later means reimplementing one class, not the pipeline.
+**From a PC, over USB.** The original prototype in `src/`, still the place
+to measure and tune timing against recorded audio:
+
+```
+PC microphone ─► Deepgram (speech to text) ─► Claude (→ Russian) ─► USB serial ─► Arduino/ESP32 ─► SSD1306
+```
+
+The on-glasses microphone and the battery are later steps.
 
 ## Layout
 
@@ -31,6 +39,9 @@ transport for BLE later means reimplementing one class, not the pipeline.
 | `src/preview.mjs` | 128×32 panel mirrored in the terminal |
 | `src/say.mjs` | push text to the panel without the microphone |
 | `firmware/ar_subtitles/` | the Arduino sketch: word-wrapped Cyrillic on the OLED |
+| `firmware/ar_subtitles/ble_link.h` | the line protocol over Bluetooth LE (Nordic UART Service) |
+| `firmware/ar_subtitles/panel_i2c.h` | hardware I²C that does not wait for an ACK, for the C3 board's panel |
+| `app/` | the Android app: the same pipeline on a phone, talking BLE |
 
 ## Setup
 
@@ -72,23 +83,33 @@ The SSD1306 module is I²C, address 0x3C, and runs happily on 3.3 V.
 S3 boards vary by vendor, so its pins are left to `firmware/ar_subtitles/config.h`
 (the commented-out defines near the bottom; 8/9 is the common pair).
 
+**Or skip the wiring:** the ESP32-C3 dev boards sold with a 0.42" OLED
+already on them (72×40, panel on GPIO5/6) are picked up automatically — the
+sketch selects that profile when it is compiled for the C3. Their panel is
+bare glass with its acknowledge line unwired, so it never ACKs: the Arduino
+`Wire` driver gives up on it at the first byte and the screen stays dark.
+`panel_i2c.h` drives it on the hardware bus with ACK checking off, which is
+also thirteen times faster than bit-banging and lets the scroll run at 60
+frames a second.
+
 ### 3. Flash
 
 ```bash
-arduino-cli compile -b arduino:avr:uno   firmware/ar_subtitles
-arduino-cli upload  -b arduino:avr:uno   -p /dev/ttyUSB0 firmware/ar_subtitles
+npm run flash
 ```
 
-Swap the board for `esp32:esp32:esp32` or `esp32:esp32:esp32s3` as needed.
-Both targets are known to build. The sketch needs the `U8g2` library, which
-carries the Cyrillic bitmap fonts:
+The script finds the port and tells the boards apart by their USB name: an
+Espressif device is built as `esp32:esp32:esp32c3:CDCOnBoot=cdc`, anything
+else as `arduino:avr:uno`. Set `FQBN` to override. The sketch needs the
+`U8g2` library, which carries the Cyrillic bitmap fonts:
 
 ```bash
 arduino-cli lib install U8g2
 ```
 
-On boot the panel shows `AR субтитры готовы`. If that renders, the font,
-the I²C wiring and the address are all correct.
+On boot the panel shows the idle screen: a big `--:--` clock with signal
+bars and an `AR` label. If that renders, the font, the bus and the address
+are all correct.
 
 ### 4. Run
 
@@ -97,6 +118,41 @@ npm run ports                      # find the board
 npm run say -- --demo              # same test, now on the real panel
 npm start                          # live subtitles
 ```
+
+## Phone app
+
+`app/` is a Kotlin Android app (min Android 8, built against 15). It looks
+for glasses advertising the Nordic UART Service, remembers them, and
+reconnects on its own.
+
+| Mode | What it does |
+|---|---|
+| Перевод | speech → translation → glasses |
+| Субтитры | speech as recognised, no translation |
+| Суфлёр | a pasted script, metered out at reading pace |
+| Экран очков | font, brightness, scroll speed, text pace, maximum lag, orientation |
+
+Translation is a choice of three: **Claude** through the Anthropic API (best
+on idiom, needs API credit — a Claude.ai subscription does not cover the
+API), **Google Cloud Translation** (needs a key), or **Google on-device**
+through ML Kit (free, offline, weaker). The phone cannot run the Claude Code
+CLI or Ollama, so those desktop backends stay on the PC.
+
+Build and install with the Android SDK and a phone on USB debugging:
+
+```bash
+cd app
+./gradlew :phone:installDebug
+```
+
+Keys are read from the repo's `.env` at build time as defaults
+(`DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_TRANSLATE_API_KEY`), so
+they end up inside the APK — keep a built APK to yourself. Each can be
+changed in the app's settings.
+
+Live speech arrives faster than a 14-column panel can be read. Rather than
+fall ever further behind, the app drops the oldest queued words once the
+panel would lag the speaker by more than a set time (6 s by default).
 
 ## Commands
 
@@ -204,8 +260,9 @@ around $2.50 an hour against roughly a cent an hour for Deepgram plus Haiku.
 
 ## Panel protocol
 
-Newline-framed UTF-8 over serial, 115200 8N1. Readable enough to drive from
-a terminal by hand.
+Newline-framed UTF-8 over serial, 115200 8N1, or the same bytes written to
+the Nordic UART Service over Bluetooth on an ESP32. Readable enough to drive
+from a terminal by hand.
 
 | Command | Effect |
 |---|---|
@@ -217,6 +274,12 @@ a terminal by hand.
 | `s <text>` | standby clock only |
 | `h <clock>\|<label>\|<bars>` | the whole standby HUD |
 | `x` | hold a geometry test pattern |
+| `u` | hold a ruler, to read off which columns the optics let through |
+| `w <x> <width>` | the window the eye can see, in pixels |
+| `r <0\|2\|h\|v>` | upright, turned 180°, mirrored left-right, mirrored top-bottom |
+| `k <1-120>` | scroll speed, pixels per second |
+| `a <0\|1>` | a running waveform on the idle panel; any text stops it |
+| `v <0\|1>` | report every change of what the panel shows |
 | `d` | print the layout the renderer computes |
 | `p <0\|1>` | power save off / on |
 | `?` | print status back |
