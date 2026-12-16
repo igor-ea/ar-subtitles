@@ -6,14 +6,6 @@
 # fails with "No such file or directory".
 set -euo pipefail
 
-FQBN="${FQBN:-arduino:avr:uno}"
-
-# The AVR core buffers 64 bytes of serial input, which is one whole command.
-# Pushing a frame to the panel blocks for about 12 ms, long enough for the
-# next command to arrive with nowhere to go — the newline is lost, two
-# commands splice together, and the command letter ends up inside the text.
-# 128 bytes costs 64 bytes of RAM and removes the margin problem.
-EXTRA_FLAGS="${EXTRA_FLAGS:--DSERIAL_RX_BUFFER_SIZE=128}"
 SKETCH="$(dirname "$0")/../firmware/ar_subtitles"
 
 PORT="${SERIAL_PORT:-}"
@@ -28,6 +20,30 @@ if [ -z "$PORT" ]; then
   exit 1
 fi
 
+# Which board this is, from the name the USB device gives itself, before the
+# symlink is resolved away. The ESP32-C3 talks through its own USB block and
+# calls itself Espressif; anything else is taken to be the Uno.
+if [ -z "${FQBN:-}" ]; then
+  case "$PORT" in
+    *Espressif*) FQBN="esp32:esp32:esp32c3:CDCOnBoot=cdc" ;;
+    *)           FQBN="arduino:avr:uno" ;;
+  esac
+fi
+
+# The AVR core buffers 64 bytes of serial input, which is one whole command.
+# Pushing a frame to the panel blocks for about 12 ms, long enough for the
+# next command to arrive with nowhere to go — the newline is lost, two
+# commands splice together, and the command letter ends up inside the text.
+# 128 bytes costs 64 bytes of RAM and removes the margin problem.
+#
+# Only for AVR. The ESP32 core puts its USB settings in build.extra_flags
+# itself, and overriding it would compile Serial away from the USB port —
+# the board would run and never answer.
+FLAGS=()
+if [[ "$FQBN" == arduino:avr:* ]]; then
+  FLAGS=(--build-property "build.extra_flags=${EXTRA_FLAGS:--DSERIAL_RX_BUFFER_SIZE=128}")
+fi
+
 # Resolve the symlink: avrdude wants the real device node.
 PORT="$(readlink -f "$PORT")"
 
@@ -38,6 +54,4 @@ if [ -n "$HOLDER" ]; then
 fi
 
 echo "flashing $FQBN on $PORT"
-arduino-cli compile -b "$FQBN" -u -p "$PORT" \
-  --build-property "build.extra_flags=$EXTRA_FLAGS" \
-  "$SKETCH"
+arduino-cli compile -b "$FQBN" -u -p "$PORT" "${FLAGS[@]}" "$SKETCH"

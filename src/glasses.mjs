@@ -386,8 +386,21 @@ export class Glasses extends EventEmitter {
    */
   verbose(on = true) { this.#enqueue(`v ${on ? 1 : 0}`); }
 
-  /** Turn the image 180°, for a panel mounted upside down in the housing. */
-  rotate(upsideDown = true) { this.#enqueue(`r ${upsideDown ? 2 : 0}`); }
+  /**
+   * Orient the image for the optics: "0" upright, "2" turned 180°, "h"
+   * mirrored left-right, "v" mirrored top-bottom. Each mirror in the light
+   * path flips it, so which one reads correctly is found by looking.
+   */
+  rotate(mode = "2") {
+    const m = String(mode);
+    this.#enqueue(`r ${["0", "2", "h", "v"].includes(m) ? m : "0"}`);
+  }
+
+  /** A running waveform for an idle panel. Real text switches it off. */
+  animate(on = true) { this.#enqueue(`a ${on ? 1 : 0}`); }
+
+  /** How fast text creeps up the panel, in pixels per second. */
+  scrollSpeed(pxPerSecond) { this.#enqueue(`k ${Math.round(pxPerSecond)}`); }
 
   /**
    * The part of the panel the eye can actually see, in pixels. Measured with
@@ -447,6 +460,8 @@ export class NullGlasses extends EventEmitter {
   rotate() {}
   ruler() {}
   view() {}
+  animate() {}
+  scrollSpeed() {}
   final() {}
   interim() {}
   clear() {}

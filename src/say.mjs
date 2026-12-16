@@ -34,6 +34,7 @@ if (
     !flags.has("--pattern") &&
     !flags.has("--ruler") &&
     !flags.has("--view") &&
+    !flags.has("--wave") &&
     !flags.has("--rotate"))
 ) {
   console.log(`Push text to the glasses panel.
@@ -44,7 +45,8 @@ if (
   npm run say -- --font 2 "текст"
   npm run say -- --ruler             линейка: какие колонки видно через оптику
   npm run say -- --view 0 60         обрезать вывод под видимое окно, в пикселях
-  npm run say -- --rotate 2          повернуть панель на 180°, 0 вернуть
+  npm run say -- --wave              осциллограмма на простаивающем экране
+  npm run say -- --rotate 2          повернуть на 180°; h, v отразить; 0 вернуть
   npm run say -- --pattern            panel test pattern: frame, corners, text
   npm run say -- --no-serial --demo   terminal preview only`);
   process.exit(0);
@@ -76,6 +78,15 @@ if (!(await glasses.waitForReady())) {
   screen.log("board did not answer — carrying on, the panel keeps its settings");
 }
 
+if (flags.has("--wave")) {
+  glasses.animate(words[0] !== "0");
+  await glasses.flush();
+  screen.log(words[0] === "0" ? "осциллограмма выключена" : "осциллограмма бежит, любой текст её погасит");
+  screen.finish();
+  glasses.close();
+  process.exit(0);
+}
+
 if (flags.has("--view")) {
   const x = Number.parseInt(words[0] ?? "0", 10);
   const w = Number.parseInt(words[1] ?? "128", 10);
@@ -100,10 +111,16 @@ if (flags.has("--ruler")) {
 }
 
 if (flags.has("--rotate")) {
-  const upside = (words[0] ?? "2") !== "0";
-  glasses.rotate(upside);
+  const mode = words[0] ?? "2";
+  glasses.rotate(mode);
   await glasses.flush();
-  screen.log(upside ? "повернул на 180°" : "вернул обычную ориентацию");
+  screen.log(
+    {
+      2: "повернул на 180°",
+      h: "отразил слева направо",
+      v: "отразил сверху вниз",
+    }[mode] ?? "вернул обычную ориентацию",
+  );
   screen.finish();
   glasses.close();
   process.exit(0);

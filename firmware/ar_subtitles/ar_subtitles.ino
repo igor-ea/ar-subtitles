@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// AR Subtitles — SSD1306 128x32 subtitle renderer
+// AR Subtitles — SSD1306 subtitle renderer, 128x32 or 72x40
 //
 // Listens on the USB serial port for newline-framed commands and renders
 // word-wrapped Cyrillic text on the OLED that feeds the birdbath optics.
@@ -17,8 +17,12 @@
 //   ?          print status back over serial
 //   d          print the computed layout, for diagnosing a blank panel
 //   x          hold a test pattern, to judge the panel without any text
-//   r <0|2>    0 upright, 2 turned 180 degrees
+//   r <0|2|h|v>
+//              0 upright, 2 turned 180 degrees, h mirrored left-right,
+//              v mirrored top-bottom
 //   u          hold a ruler, to report which part of the panel is visible
+//   a <0|1>    a running waveform on the idle panel; any text stops it
+//   k <1-120>  scroll speed in pixels per second
 //   w <x> <w>  usable window in pixels, where the optics let the eye see
 //   v <0|1>    report every change of what is actually on the panel, so the
 //              host log can be compared against what the eye saw
@@ -37,19 +41,30 @@
 #include <string.h>
 #include "config.h"
 
-#if defined(AR_PANEL_SSD1316)
+// Where replies go. With Bluetooth, everything printed reaches both the USB
+// port and a connected phone; without it, just the port.
+#if defined(AR_BLE_NAME)
+  #include "ble_link.h"
+  static ble::Tee out;
+#else
+  #define out Serial
+#endif
+
+#if defined(AR_PANEL_72X40) && defined(AR_PANEL_NO_ACK)
+  #include "panel_i2c.h"
+  #define AR_PANEL_CLASS U8G2_SSD1306_72X40_ER_F_NOACK_I2C
+#elif defined(AR_PANEL_72X40)
+  #define AR_PANEL_CLASS U8G2_SSD1306_72X40_ER_F_HW_I2C
+#elif defined(AR_PANEL_SSD1316)
   #define AR_PANEL_CLASS U8G2_SSD1316_128X32_F_HW_I2C
 #else
   #define AR_PANEL_CLASS U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C
 #endif
 
-#if defined(AR_ROTATE_180)
-  #define AR_ROTATION U8G2_R2
-#else
-  #define AR_ROTATION U8G2_R0
-#endif
-
-#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
+#if defined(AR_PANEL_NO_ACK)
+// Pins come from config.h inside the bus driver.
+AR_PANEL_CLASS u8g2(AR_ROTATION);
+#elif defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
 AR_PANEL_CLASS u8g2(AR_ROTATION, U8X8_PIN_NONE, AR_I2C_SCL, AR_I2C_SDA);
 #else
 AR_PANEL_CLASS u8g2(AR_ROTATION, U8X8_PIN_NONE);
@@ -81,9 +96,9 @@ static const uint8_t FONT_COUNT = sizeof(FONTS) / sizeof(FONTS[0]);
   #define AR_RX_CAPACITY 256
 #endif
 
-static const uint8_t PANEL_W = 128;
-static const uint8_t PANEL_H = 32;
-static const uint8_t MAX_LINES = 5;  // 4x6 is the smallest font: 32/6 rows
+static const uint8_t PANEL_W = AR_PANEL_W;
+static const uint8_t PANEL_H = AR_PANEL_H;
+static const uint8_t MAX_LINES = PANEL_H / 6;  // 4x6 is the smallest font
 
 // Wrapped output, held as byte offsets into the text rather than as copies.
 // A ring, because only the last few lines are ever drawn.
@@ -101,12 +116,35 @@ static String hudClock;
 static String hudLabel;
 static uint8_t hudBars = 0;
 
-static char rx[AR_RX_BUFFER];
-static uint16_t rxLen = 0;
+// One line being assembled per source. Kept apart so half a command from
+// the cable can never splice into one arriving over the air.
+struct LineReader {
+  char buf[AR_RX_BUFFER];
+  uint16_t len;
+};
+static LineReader usbRx = {{0}, 0};
+#if defined(AR_BLE_NAME)
+static LineReader bleRx = {{0}, 0};
+#endif
 
 static bool panelPresent = false;
+
+// '1' or '0' from the bus probe, '-' where the panel cannot acknowledge and
+// so there is nothing to probe.
+static char panelMark() {
+#if defined(AR_PANEL_NO_ACK)
+  return '-';
+#else
+  return panelPresent ? '1' : '0';
+#endif
+}
 static bool testPattern = false;
 static bool ruler = false;
+// A running waveform in place of the standby clock. It says the link is up
+// and listening more plainly than a clock does, and it never holds still
+// long enough to burn in.
+static bool wave = false;
+static uint16_t wavePhase = 0;
 
 // The part of the panel the eye can actually see. Everything that is meant
 // to be read is drawn inside it; the diagnostics deliberately are not.
@@ -135,10 +173,16 @@ static uint16_t shownLines = 0;
 static bool textDirty = true;
 static uint8_t fontIndex = AR_DEFAULT_FONT;
 static uint8_t contrast = 255;
+// Teleprompter creep in pixels per second. Set at runtime with `k`, since how
+// fast is comfortable is found by reading, not by reflashing.
+static uint8_t scrollSpeed = AR_SCROLL_SPEED;
 static bool blanked = true;
 static bool dirty = true;
 static unsigned long lastText = 0;
 static unsigned long lastDraw = 0;
+// How long the last frame took to push to the panel, in microseconds. The
+// frame rate a scroll can have is bounded by it.
+static unsigned long frameMicros = 0;
 
 // --- UTF-8 helpers ---------------------------------------------------------
 
@@ -313,6 +357,28 @@ static void drawHud() {
   applyFont();  // put the subtitle font back
 }
 
+// One period of a sine, 0..15 around 8, in 32 steps. A table rather than
+// sin(): neither chip has a float unit, and this is redrawn every frame.
+static const int8_t SINE[32] = {
+    0,  2,  3,  4,  6,  7,  7,  8,  8,  8,  7,  7,  6,  4,  3,  2,
+    0, -2, -3, -4, -6, -7, -7, -8, -8, -8, -7, -7, -6, -4, -3, -2,
+};
+
+// Two sines at different speeds and pitches. One alone is a screensaver;
+// two beating against each other read as a signal.
+static void drawWave() {
+  const int16_t mid = PANEL_H / 2;
+  int16_t prevY = mid;
+  for (uint8_t i = 0; i < viewW; i++) {
+    const int16_t a = SINE[(i * 2 + wavePhase) & 31];
+    const int16_t b = SINE[(i * 5 - wavePhase * 3) & 31];
+    const int16_t y = mid + (a * (PANEL_H / 2 - 4)) / 8 / 2 + (b * (PANEL_H / 2 - 4)) / 8 / 3;
+    if (i) u8g2.drawLine(viewX + i - 1, prevY, viewX + i, y);
+    prevY = y;
+  }
+  wavePhase++;
+}
+
 static void render() {
   u8g2.clearBuffer();
 
@@ -354,14 +420,18 @@ static void render() {
     u8g2.drawBox(PANEL_W - 10, 2, 8, 8);
     u8g2.drawBox(2, PANEL_H - 10, 8, 8);
     u8g2.drawBox(PANEL_W - 10, PANEL_H - 10, 8, 8);
-    u8g2.drawUTF8(16, PANEL_H / 2 + 4, "128x32 ЖЯ");
+    char label[16];
+    snprintf(label, sizeof(label), "%ux%u ЖЯ", PANEL_W, PANEL_H);
+    u8g2.drawUTF8(12, PANEL_H / 2 + 4, label);
     u8g2.sendBuffer();
     lastDraw = millis();
     dirty = false;
     return;
   }
 
-  if (blanked) {
+  if (blanked && wave) {
+    drawWave();
+  } else if (blanked) {
     drawHud();
   } else {
     // No temporary copy of the text: wrapText reads committed and interim
@@ -419,9 +489,12 @@ static void render() {
       // A steady creep, plus a gentle proportional catch-up so a burst of
       // text does not take forever to settle.
       uint16_t step =
-          (uint16_t)((AR_SCROLL_SPEED * 8UL * AR_REDRAW_INTERVAL_MS) / 1000UL);
+          (uint16_t)((scrollSpeed * 8UL * AR_REDRAW_INTERVAL_MS) / 1000UL);
       if (step < 1) step = 1;
-      const uint16_t catchUp = scroll8 / AR_SCROLL_CATCHUP;
+      // Scaled by the frame interval, so the catch-up per second stays the
+      // same whatever the frame rate.
+      const uint16_t catchUp =
+          (uint16_t)((uint32_t)scroll8 * AR_REDRAW_INTERVAL_MS / (AR_SCROLL_CATCHUP * 33UL));
       if (catchUp > step) step = catchUp;
       scroll8 = scroll8 > step ? scroll8 - step : 0;
     }
@@ -437,14 +510,14 @@ static void render() {
       // extra line is drawn, but it is on its way off the panel and listing
       // it would overstate what the eye could see.
       const uint16_t visibleNow = have > visible ? visible : have;
-      Serial.print(F("shown"));
+      out.print(F("shown"));
       for (uint16_t k = have - visibleNow; k < have; k++) {
         const uint16_t idx = (first + k) % MAX_LINES;
         loadSpan(lineStart[idx], lineStop[idx]);
-        Serial.print(F(" | "));
-        Serial.print(scratch);
+        out.print(F(" | "));
+        out.print(scratch);
       }
-      Serial.println();
+      out.println();
     }
   }
 
@@ -452,11 +525,14 @@ static void render() {
   // enough to overrun a 64-byte receive buffer. Take whatever has arrived
   // before and after rather than only between frames.
   pumpSerial();
+  const unsigned long pushStart = micros();
   u8g2.sendBuffer();
+  frameMicros = micros() - pushStart;
   pumpSerial();
   lastDraw = millis();
-  // One more frame is owed while the scroll is still settling.
-  dirty = scroll8 > 0;
+  // One more frame is owed while the scroll is still settling, and always
+  // while the waveform runs.
+  dirty = scroll8 > 0 || (blanked && wave);
 }
 
 // Standby is dimmed: it is on screen far longer than any subtitle.
@@ -487,6 +563,7 @@ static void trimTo(uint16_t maxBytes) {
 static void touch() {
   testPattern = false;
   ruler = false;
+  wave = false;
   textDirty = true;
   lastText = millis();
   if (blanked) {
@@ -533,7 +610,14 @@ static void handleLine(char *line) {
       break;
 
     case 'r':
-      u8g2.setDisplayRotation(atoi(arg) == 2 ? U8G2_R2 : U8G2_R0);
+      // Which one is readable depends on how many mirrors the light passes,
+      // so all four are on offer rather than only the turn.
+      switch (*arg) {
+        case '2': u8g2.setDisplayRotation(U8G2_R2); break;
+        case 'h': u8g2.setDisplayRotation(U8G2_MIRROR); break;
+        case 'v': u8g2.setDisplayRotation(U8G2_MIRROR_VERTICAL); break;
+        default:  u8g2.setDisplayRotation(U8G2_R0); break;
+      }
       applyFont();      // rotation resets the font state
       textDirty = true;
       dirty = true;
@@ -550,8 +634,21 @@ static void handleLine(char *line) {
       break;
     }
 
+    case 'k': {
+      const int v = atoi(arg);
+      scrollSpeed = (uint8_t)(v < 1 ? 1 : (v > 120 ? 120 : v));
+      break;
+    }
+
     case 'u':
       ruler = true;
+      dirty = true;
+      break;
+
+    case 'a':
+      // Shown only on an idle panel; text turns it off, and it stays off
+      // until asked for again.
+      wave = atoi(arg) != 0;
       dirty = true;
       break;
 
@@ -620,23 +717,23 @@ static void handleLine(char *line) {
       uint8_t visible = pitch ? PANEL_H / pitch : 1;
       if (!visible) visible = 1;
       if (visible > MAX_LINES) visible = MAX_LINES;
-      Serial.print(F("dbg charW="));
-      Serial.print(cw);
-      Serial.print(F(" charH="));
-      Serial.print(pitch);
-      Serial.print(F(" ascent="));
-      Serial.print(u8g2.getAscent());
-      Serial.print(F(" descent="));
-      Serial.print(u8g2.getDescent());
-      Serial.print(F(" rows="));
-      Serial.print(visible);
-      Serial.print(F(" wrapped="));
-      Serial.print(ringTotal);
-      Serial.print(F(" topY="));
+      out.print(F("dbg charW="));
+      out.print(cw);
+      out.print(F(" charH="));
+      out.print(pitch);
+      out.print(F(" ascent="));
+      out.print(u8g2.getAscent());
+      out.print(F(" descent="));
+      out.print(u8g2.getDescent());
+      out.print(F(" rows="));
+      out.print(visible);
+      out.print(F(" wrapped="));
+      out.print(ringTotal);
+      out.print(F(" topY="));
       const uint16_t have = ringTotal < visible ? ringTotal : visible;
       const int16_t bottom = (int16_t)(PANEL_H - 1) + u8g2.getDescent();
-      Serial.print(have ? bottom - (int16_t)pitch * (int16_t)(have - 1) : -1);
-      Serial.print(F(" line0="));
+      out.print(have ? bottom - (int16_t)pitch * (int16_t)(have - 1) : -1);
+      out.print(F(" line0="));
       if (have) {
         const uint16_t idx = (ringTotal - have) % MAX_LINES;
         uint16_t k = 0;
@@ -644,32 +741,44 @@ static void handleLine(char *line) {
           scratch[k++] = textAt(i);
         }
         scratch[k] = '\0';
-        Serial.println(scratch);
+        out.println(scratch);
       } else {
-        Serial.println('-');
+        out.println('-');
       }
       break;
     }
 
     case '?':
-      Serial.print(F("ok panel="));
-      Serial.print(panelPresent ? 1 : 0);
-      Serial.print(F(" font="));
-      Serial.print(fontIndex);
-      Serial.print(F(" contrast="));
-      Serial.print(contrast);
-      Serial.print(F(" blanked="));
-      Serial.print(blanked ? 1 : 0);
-      Serial.print(F(" view="));
-      Serial.print(viewX);
-      Serial.print('+');
-      Serial.print(viewW);
-      Serial.print(F(" rx="));
-      Serial.print((unsigned)AR_RX_CAPACITY);
-      Serial.print(F(" chars="));
-      Serial.print(committed.length() + interim.length());
-      Serial.print(F(" ram="));
-      Serial.println(freeRam());
+      out.print(F("ok panel="));
+      out.print(panelMark());
+      out.print(F(" font="));
+      out.print(fontIndex);
+      out.print(F(" speed="));
+      out.print(scrollSpeed);
+      out.print(F(" contrast="));
+      out.print(contrast);
+      out.print(F(" blanked="));
+      out.print(blanked ? 1 : 0);
+      out.print(F(" view="));
+      out.print(viewX);
+      out.print('+');
+      out.print(viewW);
+      out.print(F(" rx="));
+      out.print((unsigned)AR_RX_CAPACITY);
+      out.print(F(" chars="));
+      out.print(committed.length() + interim.length());
+      out.print(F(" frame="));
+      out.print(frameMicros);
+#if defined(AR_PANEL_NO_ACK)
+      out.print(F(" bus="));
+      out.print((int)panel_i2c::initErr);
+      out.print('/');
+      out.print((int)panel_i2c::lastErr);
+      out.print('x');
+      out.print(panel_i2c::failures);
+#endif
+      out.print(F(" ram="));
+      out.println(freeRam());
       break;
 
     default:
@@ -677,41 +786,57 @@ static void handleLine(char *line) {
   }
 }
 
-static void pumpSerial() {
-  while (Serial.available()) {
-    const char c = (char)Serial.read();
-    if (c == '\n' || c == '\r') {
-      if (rxLen) {
-        rx[rxLen] = '\0';
-        handleLine(rx);
-        rxLen = 0;
-      }
-      continue;
+static void feed(LineReader &r, char c) {
+  if (c == '\n' || c == '\r') {
+    if (r.len) {
+      r.buf[r.len] = '\0';
+      handleLine(r.buf);
+      r.len = 0;
     }
-    if (rxLen < AR_RX_BUFFER - 1) {
-      rx[rxLen++] = c;
-    } else {
-      rxLen = 0;  // overlong line, resync on the next newline
-    }
+    return;
   }
+  if (r.len < AR_RX_BUFFER - 1) {
+    r.buf[r.len++] = c;
+  } else {
+    r.len = 0;  // overlong line, resync on the next newline
+  }
+}
+
+// Called between and around frame pushes, so both sources are drained while
+// the panel is busy, not only once per loop.
+static void pumpSerial() {
+  while (Serial.available()) feed(usbRx, (char)Serial.read());
+#if defined(AR_BLE_NAME)
+  char chunk[64];
+  size_t n;
+  while ((n = ble::read(chunk, sizeof(chunk))) > 0) {
+    for (size_t i = 0; i < n; i++) feed(bleRx, chunk[i]);
+  }
+#endif
 }
 
 // --- Arduino entry points --------------------------------------------------
 
 void setup() {
   Serial.begin(AR_BAUD);
-
-  // Probe the bus before handing it to U8g2: begin() always reports success,
-  // so an unplugged panel would otherwise look identical to a working one.
-#if defined(AR_I2C_SDA) && defined(AR_I2C_SCL)
-  Wire.begin(AR_I2C_SDA, AR_I2C_SCL);
-#else
-  Wire.begin();
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // With no cable attached, the C3's USB port would otherwise wait 100 ms on
+  // every write for a host that is not there, and on battery that is always.
+  Serial.setTxTimeoutMs(0);
 #endif
+
+  // U8g2 brings the bus up itself, on the pins it was given. Bringing it up
+  // here first and probing a silent panel left the ESP32 core wedged inside
+  // u8g2.begin(), so the board never even printed its banner.
+  u8g2.begin();
+
+  // Probe afterwards: begin() always reports success, so an unplugged panel
+  // would otherwise look identical to a working one.
+#if !defined(AR_PANEL_NO_ACK)
   Wire.beginTransmission(AR_I2C_ADDR);
   panelPresent = (Wire.endTransmission() == 0);
+#endif
 
-  u8g2.begin();
   u8g2.setBusClock(AR_I2C_CLOCK);
   applyFont();
   // Reserve now, before the wrap buffers fragment the heap: a String that
@@ -727,13 +852,19 @@ void setup() {
   dirty = true;
   render();
 
-  Serial.print(F("ready panel="));
-  Serial.print(panelPresent ? 1 : 0);
-  Serial.print(F(" rx="));
-  Serial.println((unsigned)AR_RX_CAPACITY);
-  if (!panelPresent) {
-    Serial.println(F("warn no ACK on I2C, check wiring and address"));
+  out.print(F("ready panel="));
+  out.print(panelMark());
+  out.print(F(" rx="));
+  out.println((unsigned)AR_RX_CAPACITY);
+  if (panelMark() == '0') {
+    out.println(F("warn no ACK on I2C, check wiring and address"));
   }
+
+#if defined(AR_BLE_NAME)
+  // Last, so the panel is already up and the banner already out if the
+  // radio takes its time.
+  ble::begin(AR_BLE_NAME);
+#endif
 }
 
 void loop() {
@@ -754,15 +885,15 @@ void loop() {
   // the render loop were doing at the time.
   if (reportShown && millis() - lastBeat >= 1000) {
     lastBeat = millis();
-    Serial.print(F("hb t="));
-    Serial.print(millis() / 1000);
-    Serial.print(F(" ram="));
-    Serial.print(freeRam());
-    Serial.print(F(" chars="));
-    Serial.print(committed.length() + interim.length());
-    Serial.print(F(" lines="));
-    Serial.print(ringTotal);
-    Serial.print(F(" scroll="));
-    Serial.println(scroll8);
+    out.print(F("hb t="));
+    out.print(millis() / 1000);
+    out.print(F(" ram="));
+    out.print(freeRam());
+    out.print(F(" chars="));
+    out.print(committed.length() + interim.length());
+    out.print(F(" lines="));
+    out.print(ringTotal);
+    out.print(F(" scroll="));
+    out.println(scroll8);
   }
 }

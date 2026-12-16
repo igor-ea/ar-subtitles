@@ -24,16 +24,24 @@
 #define AR_IDLE_SHIFT_MS 20000UL
 #define AR_IDLE_REDRAW_MS 2000UL
 
-// Max redraw rate. A frame costs about 12 ms of blocked I2C, so 33 ms keeps
-// the board free two thirds of the time to actually read its serial port.
-// Thirty frames a second is more than enough for a scroll this slow.
-#define AR_REDRAW_INTERVAL_MS 33UL
+// Max redraw rate. On the Uno a frame costs about 12 ms of blocked I2C, so
+// 33 ms keeps it free two thirds of the time to actually read its serial
+// port. The ESP32 takes commands on another task and pushes its smaller
+// frame faster, so it runs at 60: at 30 a scroll of 24 px/s moves 0.8 px a
+// frame, which the eye reads as stepping rather than gliding.
+#if defined(ESP32)
+  #define AR_REDRAW_INTERVAL_MS 16UL
+#else
+  #define AR_REDRAW_INTERVAL_MS 33UL
+#endif
 
 // Scrolling speed in pixels per second. Text creeps upward continuously
 // like a teleprompter rather than jumping a line at a time: at 12 px/s an
-// 8-pixel line takes about two thirds of a second to travel its own height.
-// Lower is calmer, higher is more urgent.
-#define AR_SCROLL_SPEED 12
+// 8-pixel line takes about two thirds of a second to travel its own height,
+// which read as too slow on the C3 panel; 24 halves that.
+// Lower is calmer, higher is more urgent. This is the boot value; `k`
+// changes it at runtime.
+#define AR_SCROLL_SPEED 24
 
 // How hard to catch up when several lines arrive at once. The owed distance
 // divided by this is added to the step, so a burst moves faster without the
@@ -48,12 +56,12 @@
 #define AR_RX_BUFFER 512
 
 // --- Font ----------------------------------------------------------------
-// Cyrillic U8g2 fonts, smallest to largest. On a 128x32 panel:
-//   u8g2_font_4x6_t_cyrillic    32 chars x 5 lines  (tiny)
-//   u8g2_font_5x8_t_cyrillic    25 chars x 4 lines  <- default
-//   u8g2_font_6x12_t_cyrillic   21 chars x 2 lines
-//   u8g2_font_6x13_t_cyrillic   21 chars x 2 lines
-//   u8g2_font_7x13_t_cyrillic   18 chars x 2 lines
+// Cyrillic U8g2 fonts, smallest to largest. On a 128x32 panel / 72x40:
+//   u8g2_font_4x6_t_cyrillic    32 x 5 lines / 18 x 6  (tiny)
+//   u8g2_font_5x8_t_cyrillic    25 x 4 lines / 14 x 5  <- default
+//   u8g2_font_6x12_t_cyrillic   21 x 2 lines / 12 x 3
+//   u8g2_font_6x13_t_cyrillic   21 x 2 lines / 12 x 3
+//   u8g2_font_7x13_t_cyrillic   18 x 2 lines / 10 x 3
 // Changeable at runtime with the `f` command (0..4).
 #define AR_DEFAULT_FONT 1
 
@@ -71,19 +79,73 @@
 // jumper wires.
 #define AR_I2C_CLOCK 400000
 
-// Usable window inside the panel, in pixels: where the optics actually let
-// the eye see. Measured with the ruler (`u`), not guessed — on this build
-// only columns A..L reach the eye, which is 60 px starting at the left
-// edge. Command `w <x> <width>` moves it at runtime, so realigning the
-// optics does not mean reflashing.
-#define AR_VIEW_X 0
-#define AR_VIEW_W 60
+// --- Board profile -------------------------------------------------------
+// Picked by the chip being compiled for, so one sketch serves both builds
+// and flashing the wrong profile onto a board cannot happen.
+//
+// ESP32-C3 Mini with a 0.42" panel soldered on: an SSD1306 driving 72x40
+// pixels, a window in the middle of the controller's 128x64 memory that
+// U8g2's "ER" setup already knows the offset of. The panel is wired to
+// GPIO5/6 on the board itself, not to the C3's usual 8/9.
+//
+// That panel is bare glass, and the controller's acknowledge output is not
+// wired back to the bus: it takes every byte and never says so. The ESP32
+// I2C driver gives up at the first missing ACK, so nothing past the address
+// ever reached it and the panel stayed dark on two boards whose factory demo
+// drew fine. Bit-banged I2C does not wait for an ACK, so that is what this
+// board uses, and there is no point probing for one.
+//
+// Everything else is the Uno on USB with the 0.91" 128x32 module.
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+  #define AR_PANEL_72X40
+  #define AR_PANEL_NO_ACK
+  // Checked by eye at 100 and 400 kHz; both draw. 400 pushes a frame in
+  // 12 ms against 42, which is what lets the scroll run at 60 frames.
+  #define AR_PANEL_BUS_HZ 400000
+  #define AR_I2C_SDA 5
+  #define AR_I2C_SCL 6
+#endif
 
-// Which way up the panel sits. In the Z-fold the mirrors flip the image, and
-// the panel itself ends up mounted upside down in the housing, so the
-// firmware turns it back. Command `r` changes it at runtime while you are
-// looking through the optics, which beats reflashing to find out.
-#define AR_ROTATE_180
+#if defined(AR_PANEL_72X40)
+  #define AR_PANEL_W 72
+  #define AR_PANEL_H 40
+#else
+  #define AR_PANEL_W 128
+  #define AR_PANEL_H 32
+#endif
+
+// Usable window inside the panel, in pixels: where the optics actually let
+// the eye see. Measured with the ruler (`u`), not guessed — on the 128x32
+// build only columns A..L reach the eye, which is 60 px near the left edge.
+// The 72x40 panel is barely wider than that window and has not been through
+// the optics yet, so it starts with all of it. Command `w <x> <width>` moves
+// it at runtime, so realigning the optics does not mean reflashing.
+#if defined(AR_PANEL_72X40)
+  #define AR_VIEW_X 0
+  #define AR_VIEW_W AR_PANEL_W
+#else
+  #define AR_VIEW_X 10
+  #define AR_VIEW_W 60
+#endif
+
+// Which way the image is drawn. In the Z-fold the mirrors flip it, and two
+// mirrors flip it once more each, so which of these comes out readable is
+// found by looking rather than by reasoning: U8G2_R0 upright, U8G2_R2
+// turned 180 degrees, U8G2_MIRROR left-right, U8G2_MIRROR_VERTICAL
+// top-bottom. Command `r` tries them at runtime while you look through the
+// optics, which beats reflashing to find out.
+#if defined(AR_PANEL_72X40)
+  #define AR_ROTATION U8G2_R2   // chosen by eye on the C3 board
+#else
+  #define AR_ROTATION U8G2_MIRROR_VERTICAL
+#endif
+
+// Bluetooth LE: the same commands from a phone instead of the USB cable.
+// The name is what shows up when the phone scans. Every ESP32 has the radio;
+// the Uno has none, so it stays on USB alone.
+#if defined(ESP32)
+  #define AR_BLE_NAME "AR-Glasses"
+#endif
 
 // Panel controller. Modules sold as "0.91 inch 128x32" carry an SSD1306, an
 // SSD1315 or an SSD1316. The first two usually accept the SSD1306 init;
@@ -94,9 +156,7 @@
 // --- I2C pins ------------------------------------------------------------
 // Left undefined, U8g2 uses the board's default Wire pins:
 //   Uno/Nano A4=SDA A5=SCL | ESP32 21/22 | ESP32-S3 varies by board.
-// Uncomment and set for ESP32-S3 Mini style boards:
-// #define AR_I2C_SDA 8
-// #define AR_I2C_SCL 9
+// The C3 profile above sets its own.
 
 // --- Small-RAM boards ----------------------------------------------------
 // An Uno/Nano has 2 KB of SRAM and the 128x32 frame buffer already takes
